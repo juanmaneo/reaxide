@@ -14,7 +14,7 @@ graph TD
     subgraph "Provider adapters"
         NATIVE["rea-native<br/>in-process format readers<br/>ELF notes, kernel modules (ported)"]
         EXTERNAL["external-tool providers (pending)<br/>Ghidra, IDA, Hopper, adb, ...<br/>run through the shared process module"]
-        PROCESS["process supervision (pending)<br/>child identity, cancellation, cleanup"]
+        PROCESS["rea-process (partial)<br/>direct-child ownership, cancellation,<br/>kill and cleanup retry"]
     end
 
     subgraph "Host boundary"
@@ -38,7 +38,7 @@ graph TD
     EXTERNAL --> PROCESS
     EXTERNAL -. "spawned inside the host" .-> BRIDGES
     NATIVE --> FS
-    PROCESS --> FS
+    PROCESS --> DOMAIN
     FS --> DOMAIN
     APP --> DOMAIN
     NATIVE --> DOMAIN

@@ -13,7 +13,9 @@ publish = false
 [workspace.dependencies]
 # Internal crates. Dependencies flow inward:
 # domain <- filesystem <- native (providers) <- application <- cli.
+# Process supervision is shared infrastructure and depends only on the domain.
 rea-domain = { path = "crates/rea-domain" }
+rea-process = { path = "crates/rea-process" }
 rea-filesystem = { path = "crates/rea-filesystem" }
 rea-native = { path = "crates/rea-native" }
 rea-application = { path = "crates/rea-application" }
