@@ -1,0 +1,135 @@
+//! rea-config: environment admission and application configuration for REA.
+//!
+//! Ports upstream `src/config/`. [`parse_environment`] admits each REA setting
+//! in upstream's stage order, and [`parse_config`] projects the admitted values
+//! into [`AppConfig`], with defaults applied and related settings grouped.
+
+mod environment;
+mod host;
+mod settings;
+mod types;
+
+use std::collections::HashMap;
+
+use settings::{
+    DEFAULT_BRIDGE_MAX_REQUEST_BYTES, DEFAULT_HOPPER_CALLER_SCAN_BUDGET_MS,
+    DEFAULT_REGEX_MATCHING_DEADLINE_MS, DEFAULT_REGEX_WORKER_HEAP_REQUEST_MIB,
+};
+
+pub use environment::{Environment, parse_environment};
+pub use types::{
+    AnalysisProviderSelector, AppConfig, GhidraLanguageOverride, GhidraProjectSelection,
+    HopperTargetKind, LogLevel, MCP_TOOL_FAMILY_IDS, McpInputSchemaProfile, McpOutputSchemaProfile,
+    McpToolCatalogProfile, McpToolFamily, ResolvedValue, ValueSource,
+};
+
+/// One refused setting and the first constraint it failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigurationSettingIssue {
+    /// The refused setting's name, such as `REA_LOG_LEVEL`.
+    pub setting: String,
+    /// The first constraint the setting failed.
+    pub constraint: String,
+}
+
+impl ConfigurationSettingIssue {
+    pub(crate) fn new(setting: impl Into<String>, constraint: impl Into<String>) -> Self {
+        Self {
+            setting: setting.into(),
+            constraint: constraint.into(),
+        }
+    }
+}
+
+/// A refused configuration. The message summarises the stage that refused it;
+/// `settings` lists each refused setting.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub struct ConfigurationError {
+    /// The stage-level summary, such as `Invalid REA environment configuration`.
+    pub message: String,
+    /// Each refused setting, in the order the stage reports them.
+    pub settings: Vec<ConfigurationSettingIssue>,
+}
+
+impl ConfigurationError {
+    pub(crate) fn new(
+        message: impl Into<String>,
+        settings: Vec<ConfigurationSettingIssue>,
+    ) -> Self {
+        Self {
+            message: message.into(),
+            settings,
+        }
+    }
+}
+
+/// Admit the REA environment and resolve the application configuration.
+///
+/// `values` is the process environment. The Hopper launcher is probed on the
+/// host only when `HOPPER_LAUNCHER_PATH` is unset.
+pub fn parse_config(values: &HashMap<String, String>) -> Result<AppConfig, ConfigurationError> {
+    let env = parse_environment(values)?;
+
+    let hopper_launcher_path = env.hopper_launcher_path.unwrap_or_else(|| {
+        host::default_hopper_launcher_path(
+            std::env::consts::OS,
+            &host::home_directory(values),
+            host::is_executable_file,
+        )
+    });
+    let ghidra_existing_project = env.ghidra_project_path.map(|path| GhidraProjectSelection {
+        path,
+        program_name: env.ghidra_program_name,
+    });
+    let ghidra_language_override =
+        env.ghidra_language_id
+            .map(|language_id| GhidraLanguageOverride {
+                language_id,
+                compiler_spec_id: env.ghidra_compiler_spec_id,
+            });
+
+    Ok(AppConfig {
+        mcp_tool_families: env.mcp_tool_families,
+        mcp_max_response_bytes: env.mcp_max_response_bytes,
+        mcp_max_input_elements: env.mcp_max_input_elements,
+        mcp_input_schema_profile: env.mcp_input_schema_profile,
+        mcp_output_schema_profile: env.mcp_output_schema_profile,
+        mcp_tool_catalog_profile: env.mcp_tool_catalog_profile,
+        analysis_provider: env.analysis_provider,
+        ida_mcp_config_path: env.ida_mcp_config,
+        ghidra_install_dir: env.ghidra_install_dir,
+        ghidra_java_home: env.java_home,
+        ghidra_startup_timeout_ms: env.ghidra_startup_timeout_ms,
+        ghidra_decompile_timeout_seconds: env.ghidra_decompile_timeout_seconds,
+        ghidra_language_override,
+        ghidra_disabled_analyzers: env.ghidra_disabled_analyzers,
+        ghidra_seed_file: env.ghidra_seed_file,
+        ghidra_existing_project,
+        ghidra_native_aot_jar: env.ghidra_nativeaot_jar,
+        ilspy_cmd_path: env.ilspy_cmd_path,
+        hopper_launcher_path,
+        hopper_startup_timeout_ms: env.hopper_startup_timeout_ms,
+        hopper_caller_scan_budget_ms: ResolvedValue::resolve(
+            env.hopper_caller_scan_budget_ms,
+            DEFAULT_HOPPER_CALLER_SCAN_BUDGET_MS,
+        ),
+        hopper_target_path: env.hopper_target_path,
+        hopper_target_kind: env.hopper_target_kind,
+        hopper_loader_args: env.hopper_loader_args,
+        log_level: env.log_level,
+        reference_secret_patterns: env.reference_secret_patterns,
+        bridge_max_request_bytes: ResolvedValue::resolve(
+            env.bridge_max_request_bytes,
+            DEFAULT_BRIDGE_MAX_REQUEST_BYTES,
+        ),
+        regex_matching_deadline_ms: ResolvedValue::resolve(
+            env.regex_matching_deadline_ms,
+            DEFAULT_REGEX_MATCHING_DEADLINE_MS,
+        ),
+        regex_worker_heap_request_mib: ResolvedValue::resolve(
+            env.regex_worker_heap_request_mib,
+            DEFAULT_REGEX_WORKER_HEAP_REQUEST_MIB,
+        ),
+    })
+}

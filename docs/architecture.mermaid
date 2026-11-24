@@ -25,6 +25,10 @@ graph TD
         DOMAIN["rea-domain<br/>Evidence, canonical digests,<br/>analysis error contract, typed inputs,<br/>result declarations, provider identities,<br/>cancellation signal"]
     end
 
+    subgraph "Configuration (foundation)"
+        CONFIG["rea-config (ported, not yet consumed)<br/>environment admission, application configuration"]
+    end
+
     subgraph "Foreign hosts (stay in the host's language)"
         BRIDGES["Ghidra/JADX Java, Hopper/Cutter/LLDB Python,<br/>macOS Swift helpers (pending)"]
     end

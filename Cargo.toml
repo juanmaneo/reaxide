@@ -32,6 +32,8 @@ ryu = "1.0.23"
 thiserror = "2.0.21"
 # Command-line parsing for the `rea` binary.
 clap = { version = "4.6.7", features = ["derive"] }
+# Ghidra language-ID pattern validation in `rea-config`, mirroring upstream's pattern.
+regex = "1.10"
 # Compressed ELF section-name tables (zlib and Zstandard) without C toolchains.
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
 ruzstd = "0.9.0"
