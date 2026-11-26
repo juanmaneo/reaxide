@@ -10,6 +10,7 @@ mod arguments;
 mod evidence_command;
 mod inspect_byte_entropy;
 mod inspect_elf_notes;
+mod inspect_erlang_beam;
 mod inspect_kernel_module;
 mod interrupt;
 mod mcp;
@@ -38,6 +39,7 @@ fn main() -> ExitCode {
         Command::InspectElfNotes(arguments) => inspect_elf_notes::run(&arguments, controls),
         Command::InspectKernelModule(arguments) => inspect_kernel_module::run(&arguments, controls),
         Command::InspectByteEntropy(arguments) => inspect_byte_entropy::run(&arguments, controls),
+        Command::InspectErlangBeam(arguments) => inspect_erlang_beam::run(&arguments, controls),
         Command::Mcp => mcp::run(),
     };
     if controls.timings {

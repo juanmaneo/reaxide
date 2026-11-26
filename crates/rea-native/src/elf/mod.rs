@@ -20,6 +20,8 @@ pub use kernel_module_provider::KernelModuleProvider;
 pub use notes::parse_elf_notes;
 pub use provider::ElfNotesProvider;
 
+pub(crate) use descriptors::latin1;
+
 /// Whether a format failure is malformed input or an unsupported feature.
 ///
 /// Upstream reference: `BinaryFormatFailure.kind` in

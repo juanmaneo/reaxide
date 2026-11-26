@@ -30,6 +30,8 @@ pub enum Command {
     InspectKernelModule(InspectKernelModuleArguments),
     /// Inspect file-wide and block byte entropy without executing the file
     InspectByteEntropy(InspectByteEntropyArguments),
+    /// Inspect Erlang BEAM atoms, exports, imports and Code header without executing bytecode
+    InspectErlangBeam(InspectErlangBeamArguments),
     /// Serve the ported tools over MCP on stdin and stdout
     Mcp,
 }
@@ -76,6 +78,24 @@ pub struct InspectByteEntropyArguments {
     /// Window length in bytes; omit to extend through EOF
     #[arg(long)]
     pub length: Option<String>,
+}
+
+/// Arguments of `inspect-erlang-beam`.
+#[derive(Debug, Args)]
+pub struct InspectErlangBeamArguments {
+    /// Local BEAM file
+    pub path: String,
+    /// Maximum stable artifact bytes to read (default 64 MiB)
+    #[arg(long)]
+    pub max_file_bytes: Option<String>,
+    /// Maximum IFF chunks to examine; exceeding the budget fails without
+    /// partial success
+    #[arg(long)]
+    pub max_chunks: Option<String>,
+    /// Maximum atom-table entries to decode; exceeding the budget fails
+    /// without partial success
+    #[arg(long)]
+    pub max_atoms: Option<String>,
 }
 
 /// Output formats ported so far.

@@ -47,3 +47,11 @@ pub const BYTE_ENTROPY_PROVIDER: ProviderIdentity = ProviderIdentity {
     name: "REA byte entropy",
     version: "1",
 };
+
+/// Portable, execution-free Erlang BEAM IFF decoding. Module names are
+/// observed facts, not part of this identity.
+pub const ERLANG_BEAM_PROVIDER: ProviderIdentity = ProviderIdentity {
+    id: "rea-erlang-beam",
+    name: "REA Erlang BEAM reader",
+    version: "1",
+};

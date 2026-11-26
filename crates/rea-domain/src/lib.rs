@@ -9,6 +9,7 @@
 
 pub mod cancellation;
 pub mod digest;
+pub mod erlang;
 pub mod error;
 pub mod evidence;
 pub mod input;
