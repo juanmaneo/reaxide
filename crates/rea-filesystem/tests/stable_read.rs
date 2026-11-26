@@ -10,7 +10,10 @@ use std::process::Command;
 use rea_domain::cancellation::CancellationSignal;
 use rea_domain::digest::Sha256Digest;
 use rea_domain::error::{ArtifactLimitBoundary, ArtifactOperationReason};
-use rea_filesystem::{ErrnoCode, StableReadError, is_no_follow_symlink, read_stable_artifact};
+use rea_filesystem::{
+    ErrnoCode, StableReadError, StreamEvent, StreamFailure, is_no_follow_symlink,
+    read_stable_artifact, stream_stable_artifact,
+};
 
 fn read(
     path: &Path,
@@ -69,6 +72,93 @@ fn reads_an_empty_file() {
     let snapshot = read(&path, 64).unwrap();
     assert!(snapshot.bytes.is_empty());
     assert_eq!(snapshot.sha256, Sha256Digest::of(b""));
+}
+
+#[test]
+fn streams_the_same_bytes_and_digest_as_a_buffered_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("image");
+    let contents: Vec<u8> = (0..200_000_u32).map(|i| (i % 251) as u8).collect();
+    fs::write(&path, &contents).unwrap();
+
+    let mut streamed = Vec::new();
+    let mut admitted = None;
+    let digest = stream_stable_artifact(&path, &CancellationSignal::new(), |event| {
+        match event {
+            StreamEvent::Admitted(size) => admitted = Some(size),
+            StreamEvent::Bytes(chunk) => streamed.extend_from_slice(chunk),
+        }
+        Ok::<(), std::convert::Infallible>(())
+    })
+    .unwrap();
+
+    assert_eq!(admitted, Some(contents.len() as u64));
+    assert_eq!(streamed, contents);
+    assert_eq!(digest, read(&path, contents.len() as u64).unwrap().sha256);
+}
+
+#[test]
+fn streaming_a_zero_size_file_visits_no_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("empty");
+    fs::write(&path, b"").unwrap();
+
+    let mut visited_bytes = 0_usize;
+    let mut admitted = None;
+    let digest = stream_stable_artifact(&path, &CancellationSignal::new(), |event| {
+        match event {
+            StreamEvent::Admitted(size) => admitted = Some(size),
+            StreamEvent::Bytes(chunk) => visited_bytes += chunk.len(),
+        }
+        Ok::<(), std::convert::Infallible>(())
+    })
+    .unwrap();
+
+    assert_eq!(admitted, Some(0));
+    assert_eq!(visited_bytes, 0);
+    assert_eq!(digest, Sha256Digest::of(b""));
+}
+
+#[test]
+fn streaming_surfaces_a_visitor_refusal_without_reading_further() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("image");
+    fs::write(&path, vec![7_u8; 200_000]).unwrap();
+
+    let mut chunks = 0_usize;
+    let failure = stream_stable_artifact(&path, &CancellationSignal::new(), |event| {
+        if matches!(event, StreamEvent::Bytes(_)) {
+            chunks += 1;
+            return Err("stop");
+        }
+        Ok(())
+    })
+    .unwrap_err();
+
+    assert!(matches!(failure, StreamFailure::Visit("stop")));
+    assert_eq!(chunks, 1);
+}
+
+#[test]
+fn streaming_refuses_a_file_that_changed_size_after_admission() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("image");
+    fs::write(&path, vec![1_u8; 1_000]).unwrap();
+
+    let mut first = true;
+    let failure = stream_stable_artifact(&path, &CancellationSignal::new(), |event| {
+        if matches!(event, StreamEvent::Bytes(_)) && first {
+            first = false;
+            fs::write(&path, vec![2_u8; 500]).unwrap();
+        }
+        Ok::<(), std::convert::Infallible>(())
+    })
+    .unwrap_err();
+
+    assert!(matches!(
+        failure,
+        StreamFailure::Read(StableReadError::Changed { .. })
+    ));
 }
 
 #[test]

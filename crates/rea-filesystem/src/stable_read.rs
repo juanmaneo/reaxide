@@ -3,7 +3,7 @@
 //! Upstream reference: `upstream:src/artifacts/readStableArtifact.ts`.
 
 use std::fmt;
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -141,6 +141,24 @@ impl StableReadError {
     }
 }
 
+/// One step of a streamed read, in file order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamEvent<'a> {
+    /// The admitted length. Bytes follow, at most this many in total.
+    Admitted(u64),
+    /// The next bytes of the admitted file.
+    Bytes(&'a [u8]),
+}
+
+/// Why a streamed read stopped: the file itself, or the caller's visitor.
+#[derive(Debug)]
+pub enum StreamFailure<E> {
+    /// The file could not be read as admitted, or changed while it was read.
+    Read(StableReadError),
+    /// The visitor refused an event.
+    Visit(E),
+}
+
 /// Read one bounded regular file and reject replacement or in-place changes.
 ///
 /// The path is examined without following a final symlink, opened with
@@ -152,13 +170,122 @@ pub fn read_stable_artifact(
     maximum_bytes: u64,
     signal: &CancellationSignal,
 ) -> Result<StableArtifact, StableReadError> {
+    let admitted = admit(path, Some(maximum_bytes), signal)?;
+    let admitted_bytes = admitted.initial.len().min(maximum_bytes);
+    // A raced descriptor size must not allocate beyond the selected budget.
+    let admitted_len = usize::try_from(admitted_bytes).map_err(|_| {
+        io_failure(
+            path,
+            io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "artifact length exceeds host address space",
+            ),
+        )
+    })?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(admitted_len)
+        .map_err(|error| io_failure(path, io::Error::new(io::ErrorKind::OutOfMemory, error)))?;
+    bytes.resize(admitted_len, 0);
+    let mut overflow = [0_u8; READ_CHUNK_BYTES];
+    let mut hasher = Sha256::new();
+    let mut count: u64 = 0;
+    loop {
+        active(signal)?;
+        let inside = count < admitted_bytes;
+        let target: &mut [u8] = if inside {
+            // `count < admitted_len`, which fits in `usize`.
+            let offset = count as usize;
+            let end = admitted_len.min(offset + READ_CHUNK_BYTES);
+            &mut bytes[offset..end]
+        } else {
+            &mut overflow
+        };
+        let read = match platform::read_at(&admitted.file, target, count) {
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(io_failure(path, error)),
+        };
+        if read == 0 {
+            break;
+        }
+        active(signal)?;
+        count += read as u64;
+        if count > maximum_bytes {
+            return Err(StableReadError::GrewBeyondLimit {
+                path: path.to_path_buf(),
+            });
+        }
+        hasher.update(&target[..read]);
+    }
+    verify_unchanged(path, &admitted, count, signal)?;
+    Ok(StableArtifact {
+        bytes,
+        sha256: Sha256Digest::finish(hasher),
+    })
+}
+
+/// Stream one regular file's bytes to `visit`, then confirm its identity.
+///
+/// The file is admitted exactly as [`read_stable_artifact`] admits it, but
+/// there is no byte budget, and reads stop at the admitted length. Bytes
+/// appended after admission are caught by the identity check, so a generated
+/// file that reports size 0 yields no bytes, as upstream's byte-entropy reader
+/// does. Returns the SHA-256 of the bytes visited.
+pub fn stream_stable_artifact<E>(
+    path: &Path,
+    signal: &CancellationSignal,
+    mut visit: impl FnMut(StreamEvent<'_>) -> Result<(), E>,
+) -> Result<Sha256Digest, StreamFailure<E>> {
+    let admitted = admit(path, None, signal).map_err(StreamFailure::Read)?;
+    let size = admitted.initial.len();
+    visit(StreamEvent::Admitted(size)).map_err(StreamFailure::Visit)?;
+    let mut buffer = [0_u8; READ_CHUNK_BYTES];
+    let mut hasher = Sha256::new();
+    let mut count: u64 = 0;
+    while count < size {
+        active(signal).map_err(StreamFailure::Read)?;
+        let wanted = usize::try_from((size - count).min(READ_CHUNK_BYTES as u64))
+            .unwrap_or(READ_CHUNK_BYTES);
+        let read = match platform::read_at(&admitted.file, &mut buffer[..wanted], count) {
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(StreamFailure::Read(io_failure(path, error))),
+        };
+        if read == 0 {
+            return Err(StreamFailure::Read(changed(
+                path,
+                ChangeStage::DuringRead,
+                None,
+            )));
+        }
+        active(signal).map_err(StreamFailure::Read)?;
+        let chunk = &buffer[..read];
+        hasher.update(chunk);
+        visit(StreamEvent::Bytes(chunk)).map_err(StreamFailure::Visit)?;
+        count += read as u64;
+    }
+    verify_unchanged(path, &admitted, count, signal).map_err(StreamFailure::Read)?;
+    Ok(Sha256Digest::finish(hasher))
+}
+
+/// A descriptor admitted as the selected regular file, with the metadata it
+/// was admitted with.
+struct Admitted {
+    file: File,
+    initial: Metadata,
+}
+
+/// Validate the path and open its descriptor, refusing symlinks, non-regular
+/// files, and files over `maximum_bytes` when a budget applies.
+fn admit(
+    path: &Path,
+    maximum_bytes: Option<u64>,
+    signal: &CancellationSignal,
+) -> Result<Admitted, StableReadError> {
     active(signal)?;
-    let io = |source| StableReadError::Io {
-        path: path.to_path_buf(),
-        source,
-    };
-    platform::supported().map_err(io)?;
-    let before = fs::symlink_metadata(path).map_err(io)?;
+    platform::supported().map_err(|source| io_failure(path, source))?;
+    let before = fs::symlink_metadata(path).map_err(|source| io_failure(path, source))?;
     if !before.file_type().is_file() {
         let resolved_path = if before.file_type().is_symlink() {
             resolved_regular_file(path)
@@ -170,7 +297,7 @@ pub fn read_stable_artifact(
             resolved_path,
         });
     }
-    if before.len() > maximum_bytes {
+    if let Some(maximum_bytes) = maximum_bytes.filter(|maximum| before.len() > *maximum) {
         return Err(StableReadError::ExceedsLimit {
             path: path.to_path_buf(),
             maximum_bytes,
@@ -185,68 +312,33 @@ pub fn read_stable_artifact(
             validation_failure(path, ChangeStage::BeforeOpen, source)
         }
     })?;
-    let initial = file.metadata().map_err(io)?;
+    let initial = file.metadata().map_err(|source| io_failure(path, source))?;
     if !initial.file_type().is_file() || !platform::same_identity(&initial, &before) {
         return Err(changed(path, ChangeStage::BeforeOpen, None));
     }
     active(signal)?;
+    Ok(Admitted { file, initial })
+}
 
-    // A raced descriptor size must not allocate beyond the selected budget.
-    let admitted = usize::try_from(initial.len().min(maximum_bytes)).map_err(|_| {
-        io(io::Error::new(
-            io::ErrorKind::OutOfMemory,
-            "artifact length exceeds host address space",
-        ))
-    })?;
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(admitted)
-        .map_err(|error| io(io::Error::new(io::ErrorKind::OutOfMemory, error)))?;
-    bytes.resize(admitted, 0);
-    let mut overflow = [0_u8; READ_CHUNK_BYTES];
-    let mut hasher = Sha256::new();
-    let mut count: u64 = 0;
-    loop {
-        active(signal)?;
-        let inside = count < admitted as u64;
-        let target: &mut [u8] = if inside {
-            // `count < admitted`, which fits in `usize`.
-            let offset = count as usize;
-            let end = admitted.min(offset + READ_CHUNK_BYTES);
-            &mut bytes[offset..end]
-        } else {
-            &mut overflow
-        };
-        let read = match platform::read_at(&file, target, count) {
-            Ok(read) => read,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(io(error)),
-        };
-        if read == 0 {
-            break;
-        }
-        active(signal)?;
-        count += read as u64;
-        if count > maximum_bytes {
-            return Err(StableReadError::GrewBeyondLimit {
-                path: path.to_path_buf(),
-            });
-        }
-        hasher.update(&target[..read]);
-    }
-    let after = file.metadata().map_err(io)?;
+/// Confirm the admitted file kept its identity and yielded exactly `count` bytes.
+fn verify_unchanged(
+    path: &Path,
+    admitted: &Admitted,
+    count: u64,
+    signal: &CancellationSignal,
+) -> Result<(), StableReadError> {
+    let after = admitted
+        .file
+        .metadata()
+        .map_err(|source| io_failure(path, source))?;
     let current = after_validation(path, ChangeStage::DuringRead, fs::symlink_metadata(path))?;
-    if !platform::same_regular_file_state(&initial, &after)
-        || !platform::same_regular_file_state(&initial, &current)
-        || count != initial.len()
+    if !platform::same_regular_file_state(&admitted.initial, &after)
+        || !platform::same_regular_file_state(&admitted.initial, &current)
+        || count != admitted.initial.len()
     {
         return Err(changed(path, ChangeStage::DuringRead, None));
     }
-    active(signal)?;
-    Ok(StableArtifact {
-        bytes,
-        sha256: Sha256Digest::finish(hasher),
-    })
+    active(signal)
 }
 
 fn active(signal: &CancellationSignal) -> Result<(), StableReadError> {
@@ -254,6 +346,13 @@ fn active(signal: &CancellationSignal) -> Result<(), StableReadError> {
         Err(StableReadError::Cancelled)
     } else {
         Ok(())
+    }
+}
+
+fn io_failure(path: &Path, source: io::Error) -> StableReadError {
+    StableReadError::Io {
+        path: path.to_path_buf(),
+        source,
     }
 }
 
