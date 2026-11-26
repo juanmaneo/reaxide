@@ -17,7 +17,7 @@ use crate::types::{
 };
 use crate::{ConfigurationError, ConfigurationSettingIssue};
 
-const INVALID_ENVIRONMENT: &str = "Invalid REA environment configuration";
+pub(crate) const INVALID_ENVIRONMENT: &str = "Invalid REA environment configuration";
 const INVALID_GHIDRA_PROJECT: &str = "Invalid existing Ghidra project configuration";
 const NUL_CONSTRAINT: &str = "Environment variable names and values must not contain NUL bytes";
 const OVERRIDE_CONFLICT: &str =

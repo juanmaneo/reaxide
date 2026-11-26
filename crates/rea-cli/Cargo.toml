@@ -17,6 +17,7 @@ rea-domain.workspace = true
 rea-filesystem.workspace = true
 rea-native.workspace = true
 rea-application.workspace = true
+rea-config.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 

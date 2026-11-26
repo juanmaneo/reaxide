@@ -10,6 +10,7 @@ mod settings;
 mod types;
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 
 use settings::{
     DEFAULT_BRIDGE_MAX_REQUEST_BYTES, DEFAULT_HOPPER_CALLER_SCAN_BUDGET_MS,
@@ -62,6 +63,24 @@ impl ConfigurationError {
             settings,
         }
     }
+}
+
+/// Admit `REA_LOG_LEVEL` alone, the one setting that stops CLI commands at
+/// process start. Upstream's `parseLogLevel`. A value that is not UTF-8 is
+/// refused as an unknown level.
+pub fn parse_process_start(log_level: Option<&OsStr>) -> Result<LogLevel, ConfigurationError> {
+    let Some(raw) = log_level else {
+        return Ok(LogLevel::Info);
+    };
+    raw.to_str()
+        .ok_or_else(|| settings::LOG_LEVEL_CONSTRAINT.to_owned())
+        .and_then(settings::log_level)
+        .map_err(|constraint| {
+            ConfigurationError::new(
+                environment::INVALID_ENVIRONMENT,
+                vec![ConfigurationSettingIssue::new("REA_LOG_LEVEL", constraint)],
+            )
+        })
 }
 
 /// Admit the REA environment and resolve the application configuration.

@@ -19,6 +19,7 @@ rea-process = { path = "crates/rea-process" }
 rea-filesystem = { path = "crates/rea-filesystem" }
 rea-native = { path = "crates/rea-native" }
 rea-application = { path = "crates/rea-application" }
+rea-config = { path = "crates/rea-config" }
 
 # Typed JSON contracts. `preserve_order` keeps object members in the order
 # producers build them, matching upstream's JavaScript object output.

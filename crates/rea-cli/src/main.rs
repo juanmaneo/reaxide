@@ -13,6 +13,7 @@ mod inspect_elf_notes;
 mod inspect_kernel_module;
 mod interrupt;
 mod output;
+mod process_start;
 mod token_count;
 
 use std::process::ExitCode;
@@ -24,6 +25,12 @@ use output::elapsed_ms;
 
 fn main() -> ExitCode {
     let started = Instant::now();
+    // Upstream refuses an invalid REA_LOG_LEVEL before argument or version
+    // handling. Once `doctor` is ported it must keep running past this check.
+    if let Some(message) = process_start::refusal(std::env::var_os("REA_LOG_LEVEL").as_deref()) {
+        eprintln!("{message}");
+        return ExitCode::FAILURE;
+    }
     let cli = Cli::parse();
     let controls = cli.output.controls();
     let code = match cli.command {

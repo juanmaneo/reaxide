@@ -354,6 +354,7 @@ dependencies = [
  "clap",
  "flate2",
  "rea-application",
+ "rea-config",
  "rea-domain",
  "rea-filesystem",
  "rea-native",

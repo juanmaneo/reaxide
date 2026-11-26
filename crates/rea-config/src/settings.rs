@@ -332,6 +332,9 @@ pub(crate) fn hopper_target_kind(raw: &str) -> Result<HopperTargetKind, String> 
     }
 }
 
+pub(crate) const LOG_LEVEL_CONSTRAINT: &str =
+    "REA_LOG_LEVEL must be one of: trace, debug, info, warn, error, fatal, silent";
+
 pub(crate) fn log_level(raw: &str) -> Result<LogLevel, String> {
     match raw {
         "trace" => Ok(LogLevel::Trace),
@@ -341,10 +344,7 @@ pub(crate) fn log_level(raw: &str) -> Result<LogLevel, String> {
         "error" => Ok(LogLevel::Error),
         "fatal" => Ok(LogLevel::Fatal),
         "silent" => Ok(LogLevel::Silent),
-        _ => Err(
-            "REA_LOG_LEVEL must be one of: trace, debug, info, warn, error, fatal, silent"
-                .to_owned(),
-        ),
+        _ => Err(LOG_LEVEL_CONSTRAINT.to_owned()),
     }
 }
 

@@ -26,7 +26,7 @@ graph TD
     end
 
     subgraph "Configuration (foundation)"
-        CONFIG["rea-config (ported, not yet consumed)<br/>environment admission, application configuration"]
+        CONFIG["rea-config (partial)<br/>environment admission, application configuration;<br/>REA_LOG_LEVEL process-start check consumed by the CLI"]
     end
 
     subgraph "Foreign hosts (stay in the host's language)"
@@ -47,3 +47,4 @@ graph TD
     APP --> DOMAIN
     NATIVE --> DOMAIN
     CLI --> DOMAIN
+    CLI --> CONFIG
