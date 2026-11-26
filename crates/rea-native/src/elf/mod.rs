@@ -5,7 +5,6 @@
 //! [`parse_kernel_module`] decodes Linux kernel-module metadata into the
 //! `inspect_kernel_module` result contract.
 
-mod artifact_read;
 mod budget;
 mod descriptors;
 mod header;

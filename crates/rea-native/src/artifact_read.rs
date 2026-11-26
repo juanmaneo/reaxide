@@ -1,8 +1,9 @@
-//! Stable-read failure projection shared by the ELF providers.
+//! Stable-read failure projection shared by the native providers.
 //!
 //! Upstream reference: `upstream:src/artifacts/StableArtifactFailure.ts` and
-//! the read classification in `upstream:src/native/elf/ElfNotesProvider.ts`
-//! and `upstream:src/native/elf/KernelModuleProvider.ts`.
+//! the read classification in `upstream:src/native/elf/ElfNotesProvider.ts`,
+//! `upstream:src/native/elf/KernelModuleProvider.ts`, and
+//! `upstream:src/application/binaryDiagnostics/ByteEntropyService.ts`.
 
 use std::path::Path;
 

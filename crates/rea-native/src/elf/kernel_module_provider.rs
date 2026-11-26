@@ -19,9 +19,9 @@ use rea_domain::providers::{KERNEL_MODULE_PROVIDER, ProviderIdentity};
 use rea_filesystem::read_stable_artifact;
 use serde_json::{Map, Value};
 
-use super::artifact_read::{ReadSubject, invalid_format, read_failure};
 use super::image::STRUCTURE_BYTES;
 use super::{KernelModuleFailure, parse_kernel_module};
+use crate::artifact_read::{ReadSubject, invalid_format, read_failure};
 
 const OPERATION: &str = "inspect_kernel_module";
 

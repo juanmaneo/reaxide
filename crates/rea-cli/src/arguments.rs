@@ -19,11 +19,17 @@ pub struct Cli {
 
 /// Commands ported so far.
 #[derive(Debug, Subcommand)]
+#[allow(
+    clippy::enum_variant_names,
+    reason = "variants mirror the CLI command names, which share the inspect- prefix"
+)]
 pub enum Command {
     /// Inspect ELF PT_NOTE and SHT_NOTE identities without executing the image
     InspectElfNotes(InspectElfNotesArguments),
     /// Inspect Linux kernel module metadata without executing the module
     InspectKernelModule(InspectKernelModuleArguments),
+    /// Inspect file-wide and block byte entropy without executing the file
+    InspectByteEntropy(InspectByteEntropyArguments),
 }
 
 /// Arguments of `inspect-elf-notes`.
@@ -52,6 +58,22 @@ pub struct InspectKernelModuleArguments {
     /// sections to examine; exceeding the budget fails without partial success
     #[arg(long)]
     pub max_entries: Option<String>,
+}
+
+/// Arguments of `inspect-byte-entropy`.
+#[derive(Debug, Args)]
+pub struct InspectByteEntropyArguments {
+    /// Local file
+    pub path: String,
+    /// Power-of-two block size from 256 to 65536 bytes (default 4096)
+    #[arg(long)]
+    pub block_size: Option<String>,
+    /// Window start as a decimal file byte offset (default 0)
+    #[arg(long)]
+    pub offset: Option<String>,
+    /// Window length in bytes; omit to extend through EOF
+    #[arg(long)]
+    pub length: Option<String>,
 }
 
 /// Output formats ported so far.

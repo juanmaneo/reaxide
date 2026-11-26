@@ -6,4 +6,6 @@
 //!
 //! Upstream reference: `upstream:src/native/`.
 
+mod artifact_read;
+pub mod byte_entropy;
 pub mod elf;

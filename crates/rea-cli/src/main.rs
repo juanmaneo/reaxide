@@ -8,6 +8,7 @@
 
 mod arguments;
 mod evidence_command;
+mod inspect_byte_entropy;
 mod inspect_elf_notes;
 mod inspect_kernel_module;
 mod interrupt;
@@ -28,6 +29,7 @@ fn main() -> ExitCode {
     let code = match cli.command {
         Command::InspectElfNotes(arguments) => inspect_elf_notes::run(&arguments, controls),
         Command::InspectKernelModule(arguments) => inspect_kernel_module::run(&arguments, controls),
+        Command::InspectByteEntropy(arguments) => inspect_byte_entropy::run(&arguments, controls),
     };
     if controls.timings {
         // Upstream's JSON.stringify writes these keys in this order.

@@ -40,3 +40,10 @@ pub const KERNEL_MODULE_PROVIDER: ProviderIdentity = ProviderIdentity {
     name: "REA kernel module parser",
     version: "1",
 };
+
+/// Execution-free Shannon byte-entropy profiling.
+pub const BYTE_ENTROPY_PROVIDER: ProviderIdentity = ProviderIdentity {
+    id: "byte-entropy",
+    name: "REA byte entropy",
+    version: "1",
+};
