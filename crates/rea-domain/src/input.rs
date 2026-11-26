@@ -87,7 +87,7 @@ impl<'a> InputObject<'a> {
         Some(text.clone())
     }
 
-    /// An optional integer within `minimum..=maximum`, or `default` when absent.
+    /// An integer within `minimum..=maximum`, or `default` when absent.
     pub fn integer(
         &mut self,
         key: &'static str,
@@ -95,8 +95,20 @@ impl<'a> InputObject<'a> {
         maximum: u64,
         default: u64,
     ) -> Option<u64> {
+        self.optional_integer(key, minimum, maximum)
+            .map(|value| value.unwrap_or(default))
+    }
+
+    /// An integer within `minimum..=maximum`, or `Some(None)` when absent.
+    /// `None` means the member was refused and its issue was recorded.
+    pub fn optional_integer(
+        &mut self,
+        key: &'static str,
+        minimum: u64,
+        maximum: u64,
+    ) -> Option<Option<u64>> {
         let number = match self.member(key) {
-            None => return Some(default),
+            None => return Some(None),
             Some(Value::Number(number)) => number,
             Some(_) => {
                 self.issues
@@ -143,8 +155,14 @@ impl<'a> InputObject<'a> {
             self.issues.push(above());
             None
         } else {
-            Some(value)
+            Some(Some(value))
         }
+    }
+
+    /// Record an issue from a member rule that runs after its type and range
+    /// checks, such as a refinement.
+    pub fn push_issue(&mut self, issue: InputIssue) {
+        self.issues.push(issue);
     }
 
     /// Report unknown members and return every issue, or `Ok` when none.
