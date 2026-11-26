@@ -41,6 +41,13 @@ pub const KERNEL_MODULE_PROVIDER: ProviderIdentity = ProviderIdentity {
     version: "1",
 };
 
+/// Portable, execution-free ELF, PE, and Mach-O hardening inspection.
+pub const BINARY_HARDENING_PROVIDER: ProviderIdentity = ProviderIdentity {
+    id: "rea-binary-hardening",
+    name: "REA binary hardening parser",
+    version: "1",
+};
+
 /// Execution-free Shannon byte-entropy profiling.
 pub const BYTE_ENTROPY_PROVIDER: ProviderIdentity = ProviderIdentity {
     id: "byte-entropy",

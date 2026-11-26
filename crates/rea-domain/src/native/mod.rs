@@ -2,6 +2,7 @@
 //!
 //! Upstream reference: `upstream:src/domain/native/`.
 
+pub mod binary_hardening;
 pub mod byte_entropy;
 pub mod elf;
 pub mod elf_notes;
