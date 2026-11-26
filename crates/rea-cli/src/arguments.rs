@@ -70,16 +70,44 @@ pub struct OutputOptions {
     /// Output format (default: json)
     #[arg(long, global = true, value_enum)]
     format: Option<OutputFormat>,
+    /// Write measured command timing to stderr
+    #[arg(long, global = true)]
+    timings: bool,
+    /// Print the estimated token count of the result instead of the result
+    #[arg(long, global = true)]
+    token_count: bool,
+    /// Wrap the result in `ok` and `meta`, with the result under `data`
+    #[arg(long, global = true)]
+    full_output: bool,
 }
 
 impl OutputOptions {
-    /// The selected format. Upstream defaults to `toon`, which is not ported;
-    /// JSON is the default until it is.
-    pub fn format(&self) -> OutputFormat {
-        if self.json {
+    /// The output controls the global flags select. Upstream defaults to
+    /// `toon`, which is not ported; JSON is the default until it is.
+    pub fn controls(&self) -> OutputControls {
+        let format = if self.json {
             OutputFormat::Json
         } else {
             self.format.unwrap_or(OutputFormat::Json)
+        };
+        OutputControls {
+            format,
+            timings: self.timings,
+            token_count: self.token_count,
+            full_output: self.full_output,
         }
     }
+}
+
+/// Output controls resolved from the global flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputControls {
+    /// The result format.
+    pub format: OutputFormat,
+    /// Whether to write measured command timing to stderr.
+    pub timings: bool,
+    /// Whether to print the estimated token count instead of the result.
+    pub token_count: bool,
+    /// Whether to wrap the result in an `ok` and `meta` envelope.
+    pub full_output: bool,
 }

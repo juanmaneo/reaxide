@@ -6,19 +6,22 @@
 //! `upstream:src/cli/cliEvidenceCallerPath.ts`.
 
 use std::process::ExitCode;
+use std::time::Instant;
 
 use rea_domain::cancellation::CancellationSignal;
 use rea_domain::error::{AnalysisError, CallerLifetime, InputIssue, InputIssueReason};
 use rea_domain::evidence::Evidence;
 use rea_filesystem::absolute_caller_path;
-use serde_json::{Map, Number, Value};
+use serde_json::{Map, Number, Value, json};
 
-use crate::arguments::OutputFormat;
+use crate::arguments::OutputControls;
 use crate::interrupt::Interrupts;
-use crate::output::write_document;
+use crate::output::{elapsed_ms, write_document};
 
 /// The operator's selection for one command.
 pub struct Selection<'a> {
+    /// The CLI command name, as upstream reports it in `meta.command`.
+    pub command: &'static str,
     /// Public operation name, for input errors raised before the workflow.
     pub operation: &'static str,
     /// The selected path as the operator wrote it.
@@ -30,12 +33,13 @@ pub struct Selection<'a> {
 /// Run `workflow` over the selection and write its one result document.
 pub fn run(
     selection: &Selection<'_>,
-    format: OutputFormat,
+    controls: OutputControls,
     workflow: impl FnOnce(&Value, &CancellationSignal) -> Result<Evidence, AnalysisError>,
 ) -> ExitCode {
+    let started = Instant::now();
     let interrupts = Interrupts::install();
     let outcome = inspect(selection, &interrupts, workflow);
-    let (document, succeeded) = match outcome {
+    let (result, succeeded) = match outcome {
         Ok(evidence) => match serde_json::to_value(&evidence) {
             Ok(document) => (document, true),
             Err(error) => {
@@ -45,7 +49,20 @@ pub fn run(
         },
         Err(error) => (error.project(CallerLifetime::Invocation).to_value(), false),
     };
-    if let Err(error) = write_document(&document, format) {
+    let document = if controls.full_output {
+        let meta = json!({
+            "command": selection.command,
+            "duration": format!("{}ms", elapsed_ms(started)),
+        });
+        if succeeded {
+            json!({"ok": true, "data": result, "meta": meta})
+        } else {
+            json!({"ok": false, "error": result, "meta": meta})
+        }
+    } else {
+        result
+    };
+    if let Err(error) = write_document(&document, controls) {
         eprintln!("rea: could not write the result: {error}");
         return ExitCode::FAILURE;
     }

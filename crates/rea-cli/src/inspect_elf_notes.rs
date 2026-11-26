@@ -8,12 +8,13 @@ use std::process::ExitCode;
 use rea_application::binary_diagnostics::elf_notes::{ElfNotesService, OPERATION};
 use rea_native::elf::ElfNotesProvider;
 
-use crate::arguments::{InspectElfNotesArguments, OutputFormat};
+use crate::arguments::{InspectElfNotesArguments, OutputControls};
 use crate::evidence_command::{self, Selection};
 
 /// Run the command and write its one result document.
-pub fn run(arguments: &InspectElfNotesArguments, format: OutputFormat) -> ExitCode {
+pub fn run(arguments: &InspectElfNotesArguments, controls: OutputControls) -> ExitCode {
     let selection = Selection {
+        command: "inspect-elf-notes",
         operation: OPERATION,
         path: &arguments.path,
         options: &[
@@ -21,7 +22,7 @@ pub fn run(arguments: &InspectElfNotesArguments, format: OutputFormat) -> ExitCo
             ("max_entries", &arguments.max_entries),
         ],
     };
-    evidence_command::run(&selection, format, |raw, signal| {
+    evidence_command::run(&selection, controls, |raw, signal| {
         ElfNotesService::new(ElfNotesProvider).inspect(Some(raw), signal)
     })
 }

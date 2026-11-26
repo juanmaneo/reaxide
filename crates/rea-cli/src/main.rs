@@ -12,17 +12,29 @@ mod inspect_elf_notes;
 mod inspect_kernel_module;
 mod interrupt;
 mod output;
+mod token_count;
 
 use std::process::ExitCode;
+use std::time::Instant;
 
 use arguments::{Cli, Command};
 use clap::Parser;
+use output::elapsed_ms;
 
 fn main() -> ExitCode {
+    let started = Instant::now();
     let cli = Cli::parse();
-    let format = cli.output.format();
-    match cli.command {
-        Command::InspectElfNotes(arguments) => inspect_elf_notes::run(&arguments, format),
-        Command::InspectKernelModule(arguments) => inspect_kernel_module::run(&arguments, format),
+    let controls = cli.output.controls();
+    let code = match cli.command {
+        Command::InspectElfNotes(arguments) => inspect_elf_notes::run(&arguments, controls),
+        Command::InspectKernelModule(arguments) => inspect_kernel_module::run(&arguments, controls),
+    };
+    if controls.timings {
+        // Upstream's JSON.stringify writes these keys in this order.
+        eprintln!(
+            "{{\"rea_timings\":{{\"version\":1,\"command_ms\":{}}}}}",
+            elapsed_ms(started)
+        );
     }
+    code
 }
