@@ -12,7 +12,7 @@ use rea_domain::cancellation::CancellationSignal;
 use rea_domain::error::{AnalysisError, CallerLifetime, InputIssue, InputIssueReason};
 use rea_domain::evidence::Evidence;
 use rea_filesystem::absolute_caller_path;
-use serde_json::{Map, Number, Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::arguments::OutputControls;
 use crate::interrupt::Interrupts;
@@ -102,16 +102,16 @@ fn raw_input(selection: &Selection<'_>) -> Result<Value, AnalysisError> {
     Ok(Value::Object(raw))
 }
 
+/// Decimal digits become integers, as upstream's `cliDecimalField` admits.
+/// Any other text, including signs, exponents, and digits beyond `u64`, is
+/// forwarded as text for the workflow to refuse.
 fn number_or_text(text: &str) -> Value {
-    if let Ok(integer) = text.parse::<i64>() {
-        Value::from(integer)
-    } else if let Ok(integer) = text.parse::<u64>() {
+    if text.bytes().all(|byte| byte.is_ascii_digit())
+        && let Ok(integer) = text.parse::<u64>()
+    {
         Value::from(integer)
     } else {
-        text.parse::<f64>()
-            .ok()
-            .and_then(Number::from_f64)
-            .map_or_else(|| Value::from(text), Value::Number)
+        Value::from(text)
     }
 }
 

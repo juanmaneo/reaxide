@@ -302,6 +302,13 @@ fn projects_budget_and_argument_refusals_with_exit_code_one() {
         "invalid_type"
     );
 
+    let exponent = rea(
+        &["inspect-elf-notes", selected, "--max-entries", "1e2"],
+        None,
+    )
+    .fails();
+    assert_eq!(exponent["details"]["issues"][0]["reason"], "invalid_type");
+
     let empty = rea(&["inspect-elf-notes", ""], None).fails();
     assert_eq!(empty["code"], "invalid_request");
     assert_eq!(empty["details"]["issues"][0]["path"], json!(["path"]));
