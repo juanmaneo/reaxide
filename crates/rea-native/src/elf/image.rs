@@ -15,8 +15,9 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use super::header::{
-    ElfClass, ElfFixedHeader, Endian, read_elf_fixed_header, read_elf_program_header,
-    read_elf_section_header, read_elf_table_declarations, validate_elf_section_table_presence,
+    ElfClass, ElfFixedHeader, ElfProgramHeader, ElfSectionHeader, Endian, read_elf_fixed_header,
+    read_elf_program_header, read_elf_section_header, read_elf_table_declarations,
+    validate_elf_section_table_presence,
 };
 use super::section_names::{
     SHF_COMPRESSED, SectionNameTable, SectionNameTableFailure, StringTableEntry,
@@ -227,6 +228,43 @@ fn read_tables(
     Ok(tables)
 }
 
+/// One program header in table order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProgramRecord {
+    pub(crate) header: ElfProgramHeader,
+}
+
+/// One section header in table order, with its decoded name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SectionRecord {
+    pub(crate) header: ElfSectionHeader,
+    /// The name's range within [`ElfDirectory::names`], when the name is known.
+    pub(crate) name: Option<Range<usize>>,
+    /// Whether the section has file bytes it declares inside the image.
+    pub(crate) file_backed: bool,
+}
+
+/// Every program and section header of one in-memory ELF image, before any
+/// consumer admits or interprets them.
+///
+/// Upstream reference: `readElfDirectoryFromBuffer` in
+/// `upstream:src/native/metadata/NativeSectionDirectory.ts`.
+#[derive(Debug)]
+pub(crate) struct ElfDirectory<'a> {
+    pub(crate) class: ElfClass,
+    pub(crate) endian: Endian,
+    pub(crate) machine: u16,
+    pub(crate) object_type: u16,
+    /// The decoded section-name table that section names borrow from.
+    pub(crate) names: Cow<'a, [u8]>,
+    /// Every program header in table order, including null entries.
+    pub(crate) programs: Vec<ProgramRecord>,
+    /// Every section header in table order, including the null entry.
+    pub(crate) sections: Vec<SectionRecord>,
+    /// The first reason some section names are unavailable.
+    pub(crate) section_names_limitation: Option<String>,
+}
+
 /// A retained section: it has a non-empty name or is file-backed read-only
 /// data.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -240,7 +278,8 @@ pub(crate) struct ImageSection {
     pub(crate) compressed: bool,
 }
 
-/// The section directory of one ELF image.
+/// The section directory of one ELF image, projected for kernel-module
+/// metadata.
 #[derive(Debug)]
 pub(crate) struct ElfImage<'a> {
     pub(crate) class: ElfClass,
@@ -264,26 +303,15 @@ impl ElfImage<'_> {
     }
 }
 
-/// A `PT_LOAD` declaration, admitted after the whole directory is read.
-struct LoadSegment {
-    offset: u64,
-    virtual_address: u64,
-    file_size: u64,
-    memory_size: u64,
-}
-
-fn admit_load_segment(
-    segment: &LoadSegment,
+/// Upstream `admitElfLoadSegment` size and address checks. They do not depend
+/// on the file bytes.
+pub(crate) fn admit_load_sizes(
+    segment: &ElfProgramHeader,
     class: ElfClass,
-    file_bytes: usize,
 ) -> Result<(), ElfImageFailure> {
     let end = u128::from(segment.virtual_address) + u128::from(segment.memory_size);
     if segment.file_size > segment.memory_size || end > 1_u128 << class.bits() {
         return Err(malformed("ELF load segment sizes or addresses are invalid"));
-    }
-    if segment.file_size != 0 && file_range(file_bytes, segment.offset, segment.file_size).is_none()
-    {
-        return Err(malformed("ELF load segment range is outside the file"));
     }
     Ok(())
 }
@@ -296,8 +324,8 @@ enum CachedName {
     Truncated,
 }
 
-/// Read the section directory and admit `PT_LOAD` segments.
-pub(crate) fn read_elf_image(bytes: &[u8]) -> Result<ElfImage<'_>, ElfImageFailure> {
+/// Read every program and section header and decode the section names.
+pub(crate) fn read_elf_directory(bytes: &[u8]) -> Result<ElfDirectory<'_>, ElfImageFailure> {
     let prefix = request(bytes, 0, 16)?;
     let header_size = if prefix.get(4) == Some(&1) { 52 } else { 64 };
     let header_bytes = request(bytes, 0, header_size)?;
@@ -305,7 +333,7 @@ pub(crate) fn read_elf_image(bytes: &[u8]) -> Result<ElfImage<'_>, ElfImageFailu
     let (class, endian) = (header.class, header.endian);
     let tables = read_tables(bytes, header_bytes, &header)?;
 
-    let mut loads = Vec::new();
+    let mut programs = Vec::new();
     if tables.program_count != 0 {
         let width = usize::from(tables.program_width);
         let table = request(
@@ -314,15 +342,8 @@ pub(crate) fn read_elf_image(bytes: &[u8]) -> Result<ElfImage<'_>, ElfImageFailu
             u128::from(tables.program_count) * u128::from(tables.program_width),
         )?;
         for record in table.chunks_exact(width) {
-            let program = read_elf_program_header(record, class, endian).map_err(malformed)?;
-            if program.program_type == PT_LOAD {
-                loads.push(LoadSegment {
-                    offset: program.offset,
-                    virtual_address: program.virtual_address,
-                    file_size: program.file_size,
-                    memory_size: program.memory_size,
-                });
-            }
+            let header = read_elf_program_header(record, class, endian).map_err(malformed)?;
+            programs.push(ProgramRecord { header });
         }
     }
 
@@ -424,39 +445,75 @@ pub(crate) fn read_elf_image(bytes: &[u8]) -> Result<ElfImage<'_>, ElfImageFailu
                     name = Some(range);
                 }
             }
-            let range = file_range(bytes.len(), section.offset, section.size);
-            let file_backed =
-                section.section_type != SHT_NOBITS && section.size > 0 && range.is_some();
-            let compressed = section.flags & SHF_COMPRESSED != 0;
-            let read_only = section.section_type == SHT_PROGBITS
-                && file_backed
-                && !compressed
-                && section.flags & SHF_WRITE == 0
-                && section.flags & SHF_EXECINSTR == 0
-                && section.flags & SHF_ALLOC != 0;
-            if name.as_ref().is_none_or(Range::is_empty) && !read_only {
-                continue;
-            }
-            sections.push(ImageSection {
+            let file_backed = section.section_type != SHT_NOBITS
+                && section.size > 0
+                && file_range(bytes.len(), section.offset, section.size).is_some();
+            sections.push(SectionRecord {
+                header: section,
                 name,
-                section_type: section.section_type,
-                offset: section.offset,
-                size: section.size,
-                compressed,
+                file_backed,
             });
         }
     }
 
-    for segment in &loads {
-        admit_load_segment(segment, class, bytes.len())?;
-    }
-    Ok(ElfImage {
+    Ok(ElfDirectory {
         class,
         endian,
         machine: header.machine,
         object_type: header.object_type,
         names,
+        programs,
         sections,
         section_names_limitation,
+    })
+}
+
+/// Read the section directory and admit `PT_LOAD` segments for kernel-module
+/// metadata.
+pub(crate) fn read_elf_image(bytes: &[u8]) -> Result<ElfImage<'_>, ElfImageFailure> {
+    let directory = read_elf_directory(bytes)?;
+    for program in &directory.programs {
+        let segment = &program.header;
+        if segment.program_type != PT_LOAD {
+            continue;
+        }
+        admit_load_sizes(segment, directory.class)?;
+        if segment.file_size != 0
+            && file_range(bytes.len(), segment.offset, segment.file_size).is_none()
+        {
+            return Err(malformed("ELF load segment range is outside the file"));
+        }
+    }
+
+    let mut sections = Vec::new();
+    for record in &directory.sections {
+        let header = &record.header;
+        let compressed = header.flags & SHF_COMPRESSED != 0;
+        let read_only = header.section_type == SHT_PROGBITS
+            && record.file_backed
+            && !compressed
+            && header.flags & SHF_WRITE == 0
+            && header.flags & SHF_EXECINSTR == 0
+            && header.flags & SHF_ALLOC != 0;
+        let named = record.name.as_ref().is_some_and(|range| !range.is_empty());
+        if !named && !read_only {
+            continue;
+        }
+        sections.push(ImageSection {
+            name: record.name.clone(),
+            section_type: header.section_type,
+            offset: header.offset,
+            size: header.size,
+            compressed,
+        });
+    }
+    Ok(ElfImage {
+        class: directory.class,
+        endian: directory.endian,
+        machine: directory.machine,
+        object_type: directory.object_type,
+        names: directory.names,
+        sections,
+        section_names_limitation: directory.section_names_limitation,
     })
 }

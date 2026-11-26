@@ -227,6 +227,7 @@ pub(crate) fn validate_elf_section_table_presence(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ElfProgramHeader {
     pub(crate) program_type: u32,
+    pub(crate) flags: u32,
     pub(crate) offset: u64,
     pub(crate) virtual_address: u64,
     pub(crate) file_size: u64,
@@ -246,6 +247,7 @@ pub(crate) fn read_elf_program_header(
         }
         Some(ElfProgramHeader {
             program_type: endian.u32(bytes, 0)?,
+            flags: endian.u32(bytes, if wide { 4 } else { 24 })?,
             offset: endian.word(class, bytes, if wide { 8 } else { 4 })?,
             virtual_address: endian.word(class, bytes, if wide { 16 } else { 8 })?,
             file_size: endian.word(class, bytes, if wide { 32 } else { 16 })?,
@@ -262,11 +264,13 @@ pub(crate) struct ElfSectionHeader {
     pub(crate) name_offset: u32,
     pub(crate) section_type: u32,
     pub(crate) flags: u64,
+    pub(crate) address: u64,
     pub(crate) offset: u64,
     pub(crate) size: u64,
     pub(crate) link: u32,
     pub(crate) info: u32,
     pub(crate) alignment: u64,
+    pub(crate) entry_size: u64,
 }
 
 pub(crate) fn read_elf_section_header(
@@ -283,11 +287,13 @@ pub(crate) fn read_elf_section_header(
             name_offset: endian.u32(bytes, 0)?,
             section_type: endian.u32(bytes, 4)?,
             flags: endian.word(class, bytes, 8)?,
+            address: endian.word(class, bytes, if wide { 16 } else { 12 })?,
             offset: endian.word(class, bytes, if wide { 24 } else { 16 })?,
             size: endian.word(class, bytes, if wide { 32 } else { 20 })?,
             link: endian.u32(bytes, if wide { 40 } else { 24 })?,
             info: endian.u32(bytes, if wide { 44 } else { 28 })?,
             alignment: endian.word(class, bytes, if wide { 48 } else { 32 })?,
+            entry_size: endian.word(class, bytes, if wide { 56 } else { 36 })?,
         })
     };
     read().ok_or_else(|| "ELF section header is truncated".to_owned())
