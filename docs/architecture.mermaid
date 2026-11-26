@@ -4,7 +4,7 @@ graph TD
     %% Reference composition: upstream:docs/architecture.mermaid.
     subgraph "Entry Points (binaries)"
         CLI["rea-cli<br/>`rea` one-shot adapter<br/>argument grammar, output envelope,<br/>caller-path binding, SIGINT/SIGTERM"]
-        MCP["MCP server adapter (pending)<br/>stdio transport, tool registration"]
+        MCP["rea-mcp (partial)<br/>stdio JSON-RPC, two inspect tools;<br/>served by `rea mcp`"]
     end
 
     subgraph "Application"
@@ -37,6 +37,8 @@ graph TD
     CLI -. "composes providers" .-> NATIVE
     CLI --> FS
     MCP --> APP
+    MCP --> NATIVE
+    MCP --> DOMAIN
     APP --> NATIVE
     APP --> EXTERNAL
     EXTERNAL --> PROCESS
@@ -48,3 +50,4 @@ graph TD
     NATIVE --> DOMAIN
     CLI --> DOMAIN
     CLI --> CONFIG
+    CLI --> MCP

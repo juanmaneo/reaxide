@@ -1,0 +1,348 @@
+//! The MCP stdio adapter through `serve`, one request stream at a time.
+//!
+//! Upstream reference: `upstream:tests/boundary/mcp/elfNotesMcp.test.ts` for
+//! the tool results. Fixtures are shared with the ELF note parser tests in
+//! `rea-native`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(dead_code)]
+
+#[path = "../../rea-native/tests/elf_notes/fixture.rs"]
+mod fixture;
+
+use std::io::Cursor;
+
+use fixture::{DEFAULT_BUILD_ID, ImageOptions, Ownership, elf_note_fixture};
+use rea_domain::evidence::Evidence;
+use rea_mcp::serve;
+use serde_json::{Value, json};
+
+/// Serve `requests` as newline-delimited messages and parse every response.
+fn exchange(requests: &[Value]) -> Vec<Value> {
+    let mut input = String::new();
+    for request in requests {
+        input.push_str(&request.to_string());
+        input.push('\n');
+    }
+    responses_to(input.as_bytes())
+}
+
+fn responses_to(input: &[u8]) -> Vec<Value> {
+    let mut output = Vec::new();
+    serve(Cursor::new(input.to_vec()), &mut output).unwrap();
+    String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn exchange_one(request: Value) -> Value {
+    let mut responses = exchange(&[request]);
+    assert_eq!(responses.len(), 1, "{responses:?}");
+    responses.remove(0)
+}
+
+fn call(id: u64, name: &str, arguments: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": {"name": name, "arguments": arguments},
+    })
+}
+
+/// The `result` of a successful JSON-RPC response.
+fn result_of(response: &Value) -> &Value {
+    assert!(response.get("error").is_none(), "{response}");
+    &response["result"]
+}
+
+/// The `error` of a JSON-RPC error response.
+fn rpc_error_of(response: &Value) -> &Value {
+    assert!(response.get("result").is_none(), "{response}");
+    &response["error"]
+}
+
+fn write_fixture(name: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(name);
+    let bytes = elf_note_fixture(&ImageOptions {
+        ownership: Ownership::Program,
+        ..ImageOptions::default()
+    });
+    std::fs::write(&path, bytes).unwrap();
+    (dir, path)
+}
+
+#[test]
+fn initialize_answers_the_supported_revision_with_tools_and_server_identity() {
+    let response = exchange_one(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"},
+        },
+    }));
+
+    let result = result_of(&response);
+    assert_eq!(response["id"], 1);
+    assert_eq!(result["protocolVersion"], "2025-11-25");
+    assert_eq!(
+        result["capabilities"],
+        json!({"tools": {"listChanged": false}})
+    );
+    assert_eq!(result["serverInfo"]["name"], "rea");
+    assert!(
+        result["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("_meta.provenance.untrusted_content"),
+        "{result}"
+    );
+}
+
+#[test]
+fn initialize_without_a_protocol_version_is_invalid_params() {
+    let response = exchange_one(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {},
+    }));
+
+    assert_eq!(rpc_error_of(&response)["code"], -32602);
+}
+
+#[test]
+fn ping_returns_an_empty_result() {
+    let response = exchange_one(json!({"jsonrpc": "2.0", "id": "p", "method": "ping"}));
+
+    assert_eq!(response["id"], "p");
+    assert_eq!(result_of(&response), &json!({}));
+}
+
+#[test]
+fn notifications_and_client_responses_get_no_reply() {
+    let responses = exchange(&[
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "method": "notifications/unknown", "params": {}}),
+        json!({"jsonrpc": "2.0", "id": 9, "result": {}}),
+    ]);
+
+    assert!(responses.is_empty(), "{responses:?}");
+}
+
+#[test]
+fn unknown_methods_and_malformed_messages_get_json_rpc_errors() {
+    let responses = responses_to(
+        b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"resources/list\"}\n\
+          not json\n\
+          []\n\
+          {\"jsonrpc\":\"1.0\",\"id\":8,\"method\":\"ping\"}\n\
+          {\"jsonrpc\":\"2.0\",\"id\":{},\"method\":\"ping\"}\n",
+    );
+
+    let codes: Vec<(&Value, i64)> = responses
+        .iter()
+        .map(|response| {
+            (
+                &response["id"],
+                rpc_error_of(response)["code"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            (&json!(7), -32601),
+            (&Value::Null, -32700),
+            (&Value::Null, -32600),
+            (&json!(8), -32600),
+            (&Value::Null, -32600),
+        ]
+    );
+    assert_eq!(
+        rpc_error_of(&responses[0])["message"],
+        "Method not found: resources/list"
+    );
+}
+
+#[test]
+fn an_oversized_message_is_refused_and_the_session_continues() {
+    let mut input = vec![b'a'; 10 * 1024 * 1024 + 1];
+    input.extend_from_slice(b"\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n");
+
+    let responses = responses_to(&input);
+
+    assert_eq!(responses.len(), 2, "{responses:?}");
+    assert_eq!(responses[0]["id"], Value::Null);
+    assert_eq!(rpc_error_of(&responses[0])["code"], -32600);
+    assert_eq!(responses[1]["id"], 2);
+    assert_eq!(result_of(&responses[1]), &json!({}));
+}
+
+#[test]
+fn tools_list_advertises_both_inspect_tools_with_derived_annotations() {
+    let response = exchange_one(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+
+    let tools = result_of(&response)["tools"].as_array().unwrap();
+    let names: Vec<&str> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["inspect_elf_notes", "inspect_kernel_module"]);
+    for tool in tools {
+        assert_eq!(
+            tool["annotations"],
+            json!({
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false,
+            })
+        );
+        let schema = &tool["inputSchema"];
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["required"], json!(["path"]));
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["properties"]["path"]["minLength"], 1);
+        assert_eq!(schema["properties"]["path"]["pattern"], "^[^\\x00]*$");
+        assert_eq!(
+            schema["properties"]["max_file_bytes"]["default"],
+            67_108_864
+        );
+    }
+    assert_eq!(tools[0]["title"], "Inspect Elf Notes");
+    assert_eq!(
+        tools[0]["inputSchema"]["properties"]["max_entries"]["maximum"],
+        256
+    );
+    assert_eq!(tools[1]["title"], "Inspect Kernel Module");
+    assert_eq!(
+        tools[1]["inputSchema"]["properties"]["max_entries"]["maximum"],
+        65_536
+    );
+}
+
+#[test]
+fn tools_call_returns_inline_evidence_with_the_untrusted_content_marker() {
+    let (_dir, path) = write_fixture("program");
+
+    let response = exchange_one(call(
+        3,
+        "inspect_elf_notes",
+        json!({"path": path.to_str().unwrap()}),
+    ));
+
+    let result = result_of(&response);
+    assert!(result.get("isError").is_none(), "{result}");
+    assert_eq!(
+        result["_meta"],
+        json!({"provenance": {"untrusted_content": true, "source": "analysis_target"}})
+    );
+    let structured = &result["structuredContent"];
+    assert_eq!(structured["operation"], "inspect_elf_notes");
+    assert_eq!(
+        structured["normalized_result"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["type_name"] == "gnu_build_id")
+            .map(|entry| &entry["gnu"]["build_id_hex"]),
+        Some(&json!(DEFAULT_BUILD_ID))
+    );
+    assert!(structured.get("caller_input_path").is_none());
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(text).unwrap(), *structured);
+    let evidence: Evidence = serde_json::from_value(structured.clone()).unwrap();
+    evidence.verify().unwrap();
+}
+
+#[test]
+fn tools_call_refuses_a_relative_path_as_a_tool_error() {
+    let response = exchange_one(call(4, "inspect_elf_notes", json!({"path": "program"})));
+
+    let result = result_of(&response);
+    assert_eq!(result["isError"], true);
+    assert_eq!(result["_meta"]["provenance"]["source"], "analysis_target");
+    let error = &result["structuredContent"]["error"];
+    assert_eq!(error["code"], "invalid_request");
+    assert_eq!(error["details"]["operation"], "inspect_elf_notes");
+}
+
+#[test]
+fn tools_call_reports_a_missing_artifact_by_its_errno() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("missing");
+
+    let response = exchange_one(call(
+        5,
+        "inspect_elf_notes",
+        json!({"path": path.to_str().unwrap()}),
+    ));
+
+    let error = &result_of(&response)["structuredContent"]["error"];
+    assert_eq!(error["code"], "invalid_request");
+    assert_eq!(
+        error["details"]["issues"][0]["message"],
+        format!(
+            "Selected ELF image could not be read (ENOENT): {}.",
+            path.display()
+        )
+    );
+}
+
+#[test]
+fn tools_call_applies_the_shared_budget_admission() {
+    let (_dir, path) = write_fixture("program");
+
+    let response = exchange_one(call(
+        6,
+        "inspect_elf_notes",
+        json!({"path": path.to_str().unwrap(), "max_entries": 0}),
+    ));
+
+    let error = &result_of(&response)["structuredContent"]["error"];
+    assert_eq!(error["code"], "invalid_request");
+    assert_eq!(
+        error["details"]["issues"][0]["path"],
+        json!(["max_entries"])
+    );
+}
+
+#[test]
+fn tools_call_routes_the_kernel_module_tool_to_its_own_workflow() {
+    let response = exchange_one(call(
+        7,
+        "inspect_kernel_module",
+        json!({"path": "module.ko"}),
+    ));
+
+    let error = &result_of(&response)["structuredContent"]["error"];
+    assert_eq!(result_of(&response)["isError"], true);
+    assert_eq!(error["code"], "invalid_request");
+    assert_eq!(error["details"]["operation"], "inspect_kernel_module");
+}
+
+#[test]
+fn tools_call_rejects_unknown_tools_and_malformed_parameters_as_invalid_params() {
+    let responses = exchange(&[
+        call(8, "inspect_nothing", json!({})),
+        json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"arguments": {}}}),
+        json!({"jsonrpc": "2.0", "id": 10, "method": "tools/call"}),
+    ]);
+
+    let codes: Vec<i64> = responses
+        .iter()
+        .map(|response| rpc_error_of(response)["code"].as_i64().unwrap())
+        .collect();
+    assert_eq!(codes, [-32602, -32602, -32602]);
+    assert_eq!(
+        rpc_error_of(&responses[0])["message"],
+        "Invalid params: unknown tool: inspect_nothing"
+    );
+}

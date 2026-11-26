@@ -30,6 +30,8 @@ pub enum Command {
     InspectKernelModule(InspectKernelModuleArguments),
     /// Inspect file-wide and block byte entropy without executing the file
     InspectByteEntropy(InspectByteEntropyArguments),
+    /// Serve the ported tools over MCP on stdin and stdout
+    Mcp,
 }
 
 /// Arguments of `inspect-elf-notes`.

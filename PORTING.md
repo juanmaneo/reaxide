@@ -8,11 +8,11 @@ Sizes are non-test / test TypeScript lines under `upstream:src` at the mirrored 
 
 | Status      | Meaning                                                                        |
 | ----------- | ------------------------------------------------------------------------------ |
-| **ported**  | Rust implementation, ported tests, public CLI test. MCP exposure still pending. |
+| **ported**  | Rust implementation, ported tests, public CLI test. MCP exposure is listed per row. |
 | **partial** | Part of the area exists; the gap is named.                                     |
 | **pending** | Nothing yet.                                                                   |
 
-MCP is pending everywhere: no tool is exposed over MCP until the server adapter lands (wave 1).
+MCP is partial: `rea mcp` serves `inspect_elf_notes` and `inspect_kernel_module` over stdio. No other tool is exposed over MCP yet.
 
 ## Ported so far
 
@@ -30,6 +30,7 @@ MCP is pending everywhere: no tool is exposed over MCP until the server adapter 
 | `inspect_kernel_module` / `rea inspect-kernel-module` | `rea-native::elf`, `rea-application`, `rea-cli` | ported      | Parser, service (fake-provider and filesystem boundary), and CLI tests ported from upstream. Uses a port of upstream's ELF section directory (`readElfImage`). Upstream was not run. |
 | `inspect_byte_entropy` / `rea inspect-byte-entropy` | `rea-native::byte_entropy`, `rea-application`, `rea-cli` | ported | Provider, service (fake-provider and filesystem boundary), and CLI tests written from upstream's source and acceptance cases; fixtures are uniform 256-value patterns with hand-computed block results. Streams the stable read in fixed chunks. Upstream was not run. |
 | Environment admission and application configuration | `rea-config` (new)                                | partial     | Constraint texts, bounds, defaults, stage order, and launcher candidate order from source. 12 unit and 38 integration tests. Only the `REA_LOG_LEVEL` process-start check is consumed (by `rea-cli`); no command uses the full `parse_config` yet. Upstream was not run. Deviations are listed under Intentional divergences. |
+| MCP stdio server (`rea mcp`) | `rea-mcp`, `rea-cli` | partial | One protocol revision (2025-11-25); `initialize`, `ping`, `tools/list`, and `tools/call` for the two tools above. Tool descriptions and budget ranges match upstream's source; the input schemas are hand-written and not yet validated against their declared dialect or a real client. Upstream was not run. Gaps are listed under Intentional divergences. |
 
 ## Intentional divergences
 
@@ -47,6 +48,8 @@ MCP is pending everywhere: no tool is exposed over MCP until the server adapter 
 
 - **Configuration.** `rea-config` reports only the first constraint per setting; zod can emit several. zod default messages are replaced by upstream-derived constraint texts. NUL-check issues are sorted by setting name, because `process.env` order cannot be reproduced from a map. Provider timeouts and decompile seconds share one constraint text, and the analysis-provider text is ours. JEB settings are ignored entirely, including the NUL check; JEB is out of scope. `REA_NATIVE_MATCHING_REPRESENTATION_BYTES`, Cordis, and unresolved settings are deferred. Renamed `Hopper*.app` probing and Windows home resolution are not ported. The user-local Hopper candidate is skipped when no home is known, where upstream would produce a relative path. The launcher executable check approximates `access(X_OK)`: any execute bit, with no uid or gid check, because `libc` is forbidden. It can select a launcher upstream would reject. `serde_json` rejects lone surrogates such as `\uD800` that JavaScript accepts, and it caps nesting at 128 levels; both report "must be valid JSON".
 
+- **MCP server.** `rea-mcp` is a library served by the single `rea` binary as `rea mcp`, not a separate binary. It implements one protocol revision, `2025-11-25`. `initialize` answers with it whatever revision the client requests; revision negotiation is not implemented. Input schemas are hand-written and omit upstream's `$schema`, property `examples`, and `outputSchema`, so byte-exact `tools/list` parity is unverified. Results are not bounded by `maximumResponseBytes`, and no session evidence is recorded, so an oversized result is not refused as upstream would refuse it. `caller_input_path` is not set on MCP results, since upstream sets it only in CLI delivery. `inspect_byte_entropy` is not exposed, because upstream's version takes a `detail` member this port does not support. Stdio SIGINT uses the default action: no handler is installed, and no child process needs cleanup. Two descriptions are copied verbatim from upstream and are stale for this port: the ELF one says "Portable on supported Node hosts", and the kernel-module one names `extract_artifact` and `external_decompression`, which this port does not have.
+
 ## Upstream map
 
 CLI commands are from `upstream:src/cliCommandNames.ts` (187 commands). Each area lands in the crate named in the second column. "Wave" is the suggested order below.
@@ -59,7 +62,7 @@ CLI commands are from `upstream:src/cliCommandNames.ts` (187 commands). Each are
 | `src/filesystem`, `src/artifacts` (reader core)                        | 1.5k + 33.2k       | `rea-filesystem`                    | Stable read ported. Admission, owned output trees, and the format readers follow.               |
 | `src/config`, `src/homeDirectory`                                      | 2.8k / 1.5k        | `rea-config` (new)                  | **Ported** to `rea-config`: environment admission and application configuration, and the `REA_LOG_LEVEL` process-start check wired into `rea-cli`. Setup's writes stay with `src/application/Setup*` (pending).                                             |
 | `src/cli*`, `src/cli/`                                                 | 15.1k / -          | `rea-cli`                           | Partial: JSON output with `--timings`, `--full-output`, and `--token-count` (`tokenx@1.3.0` estimator, parity-tested). Remaining: other formats, filtering, paging, `capabilities`, `doctor`. |
-| `src/server`, `src/main`, `src/contracts`                              | 14.4k + 1.4k + 14.1k | `rea-mcp` (new binary adapter)    | stdio first; JSON Schemas must validate against their declared dialect and real clients.        |
+| `src/server`, `src/main`, `src/contracts`                              | 14.4k + 1.4k + 14.1k | `rea-mcp`, served by `rea mcp` | Partial: stdio and two inspect tools. Schemas are hand-written and not yet validated against their declared dialect or real clients.        |
 | `src/application` (shared core)                                        | 93.5k / 79.7k      | `rea-application`                   | Ported per capability; provider registry, capability inventory, analysis settings, sessions.     |
 | `src/domain` (shared core)                                             | 195.6k / 130.9k    | `rea-domain`                        | Ported per capability. `domain/javascript` (58k) and `domain/analysisView` (42k) are the largest. |
 | `src/composition`, `src/providers`                                     | 2.4k + 0.9k        | `rea-cli`, `rea-mcp` composition    | Typed provider factories and lifetimes.                                                         |
@@ -116,7 +119,7 @@ Foreign-host code under `upstream:bridge/` stays in its host's language. Invento
 
 ## Wave order
 
-1. **Foundations.** `rea-process`, `rea-config`, CLI output envelope, MCP stdio server, the typed `analysis_profile` and `relationship_coverage`, and the deferred error tags. Every later wave depends on these.
+1. **Foundations.** `rea-process`, `rea-config`, CLI output envelope, MCP stdio server (partial: two tools), the typed `analysis_profile` and `relationship_coverage`, and the deferred error tags. Every later wave depends on these.
 2. **In-process readers.** Cheapest per capability and fully testable without third-party tools; each carries one CLI command and one MCP tool.
 3. **External-tool providers.** One at a time, each behind the process module with the lifecycle regressions from `upstream:docs/testing.md`. Real-provider verification is separate from simulated coverage and must be reported separately.
 4. **Browser, JavaScript, setup, sessions.** Needs the open questions below answered before substantial implementation (AGENTS.md: fail-closed integration).

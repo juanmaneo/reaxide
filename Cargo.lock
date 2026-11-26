@@ -357,6 +357,7 @@ dependencies = [
  "rea-config",
  "rea-domain",
  "rea-filesystem",
+ "rea-mcp",
  "rea-native",
  "ruzstd",
  "serde_json",
@@ -393,6 +394,19 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "rea-mcp"
+version = "0.0.0"
+dependencies = [
+ "flate2",
+ "rea-application",
+ "rea-domain",
+ "rea-native",
+ "ruzstd",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

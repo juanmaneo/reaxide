@@ -33,7 +33,7 @@ Ported end to end:
 Shared foundations are in place: the analysis error contract, the Evidence
 envelope, canonical JSON digests (RFC 8785, verified against upstream output),
 bounded identity-checked file reads, typed input admission, and the CLI
-skeleton. The MCP server adapter and the remaining capabilities land in waves;
+skeleton. `rea mcp` serves the ELF notes and kernel module tools over stdio; the remaining capabilities land in waves;
 [PORTING.md](PORTING.md) inventories every upstream area, its target crate,
 and its status.
 
@@ -60,8 +60,8 @@ limitations. Failure results are projected error JSON with exit code 1.
 You point `reaxide` at a local target. It inspects the target with the
 capability you selected, and returns findings with their evidence: what was
 observed, what was derived, what remains unknown. CLI commands and MCP tools
-share the same workflows; until the MCP adapter lands, the CLI is the only
-entry point.
+share the same workflows. The ELF notes and kernel module capabilities are
+available as both; the others are CLI-only until they land.
 
 Static readers parse bytes that were already read; they never run the target.
 Capabilities that must execute, inject into, or mutate a target are not ported
