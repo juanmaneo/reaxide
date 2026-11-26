@@ -43,14 +43,14 @@ These resolve the "needs a scope decision" items from [PORTING.md](PORTING.md). 
 | Branch     | Tracks                | Purpose                                                        |
 | ---------- | --------------------- | -------------------------------------------------------------- |
 | `trunk`    | `origin/trunk`        | Default branch for `rea-rs` work. Started as an empty orphan branch. |
-| `upstream` | `upstream/main`       | Mirror of the official rea repo (this was `main`).             |
+| `upstream` | none                  | Frozen read-only copy of the official rea repo's `main` at `1cc979c10` (this was `main`). Read with `git show upstream:PATH`. |
 
 | Remote     | URL                                       |
 | ---------- | ----------------------------------------- |
 | `origin`   | `git@github.com:juanmaneo/rea-rs.git`     |
-| `upstream` | `https://github.com/morluto/rea.git`      |
 
 - `origin/main` stays on the remote. **Do not delete it.**
+- The `upstream` remote (`https://github.com/morluto/rea.git`) was removed. This repository is a port, not a fork, so the `upstream` branch is a frozen reference that nothing syncs. Refreshing it is a maintainer task.
 - Making `trunk` the default branch on GitHub is the maintainer's job.
 
 ## Agent rules
