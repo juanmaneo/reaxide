@@ -3,7 +3,7 @@ MIT License
 Copyright (c) 2026 juanmaneo
 Copyright (c) 2026 morluto
 
-rea-rs is a Rust port of REA (https://github.com/morluto/rea), created by
+reaxide is a Rust port of REA (https://github.com/morluto/rea), created by
 morluto and distributed under the MIT License. The port derives its behavior,
 contracts, tests, and documentation from that work.
 

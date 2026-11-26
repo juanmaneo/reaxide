@@ -1,13 +1,13 @@
-[![CI](https://github.com/juanmaneo/rea-rs/actions/workflows/ci.yml/badge.svg?branch=trunk)](https://github.com/juanmaneo/rea-rs/actions/workflows/ci.yml)
+[![CI](https://github.com/juanmaneo/reaxide/actions/workflows/ci.yml/badge.svg?branch=trunk)](https://github.com/juanmaneo/reaxide/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-# rea-rs: Reverse Engineer Anything, in Rust
+# reaxide: Reverse Engineer Anything, in Rust
 
 ### A Rust port of [REA](https://github.com/morluto/rea): one local tool for reverse engineering across binaries, applications, and runtime behavior, shared by your terminal and your agent.
 
 **See a feature you like. Understand how it works, down to the binary level.**
 
-`rea-rs` reimplements REA's CLI and MCP workflows in Rust. It keeps upstream's
+`reaxide` reimplements REA's CLI and MCP workflows in Rust. It keeps upstream's
 externally observable contracts — commands, flags, tool names, JSON Schemas,
 error contracts, and Evidence shapes — while replacing the Node.js runtime
 entirely. Analysis runs locally; results carry the evidence and limitations
@@ -57,7 +57,7 @@ limitations. Failure results are projected error JSON with exit code 1.
 
 ## How it works
 
-You point `rea-rs` at a local target. It inspects the target with the
+You point `reaxide` at a local target. It inspects the target with the
 capability you selected, and returns findings with their evidence: what was
 observed, what was derived, what remains unknown. CLI commands and MCP tools
 share the same workflows; until the MCP adapter lands, the CLI is the only
@@ -80,7 +80,7 @@ yet; when they are, they will run it inside a container, never on the host.
 - **Linux and FreeBSD.** These are the primary platforms for development and
   use. macOS and Windows hosts are a non-goal.
 - **Bring your own tools.** Ghidra, IDA, Hopper, debuggers, and the container
-  engine are supplied by you. `rea-rs` never installs or upgrades unrelated
+  engine are supplied by you. `reaxide` never installs or upgrades unrelated
   software.
 - **Fail closed.** Capabilities with unresolved scope, authority, or
   side-effect questions are not integrated. Targets that cannot run in a

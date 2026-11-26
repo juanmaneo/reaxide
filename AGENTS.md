@@ -1,6 +1,6 @@
 # Repository Guidelines
 
-`rea-rs` is a Rust port of [REA](https://github.com/morluto/rea), not just a fork. Write as much as possible in Rust. Upstream REA (TypeScript/Node.js) is the behavioral reference, not the implementation template. Maintainer decisions and agent rules are recorded in [LEARNING.md](LEARNING.md).
+`reaxide` is a Rust port of [REA](https://github.com/morluto/rea), not just a fork. Write as much as possible in Rust. Upstream REA (TypeScript/Node.js) is the behavioral reference, not the implementation template. Maintainer decisions and agent rules are recorded in [LEARNING.md](LEARNING.md).
 
 ## Repository and Upstream Reference
 

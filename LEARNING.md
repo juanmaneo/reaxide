@@ -4,7 +4,7 @@ What the agent has learned from the maintainer's instructions. Add to this as ne
 
 ## Project vision
 
-- `rea-rs` is **more than a fork** of [rea](https://github.com/morluto/rea).
+- `reaxide` is **more than a fork** of [rea](https://github.com/morluto/rea).
 - Goal: use **Rust as much as possible**.
 - `AGENTS.md` is adapted from upstream's `AGENTS.md` for the Rust port. Keep the upstream principles and replace the TypeScript/Node.js tooling with Rust/Cargo.
 
@@ -42,12 +42,12 @@ These resolve the "needs a scope decision" items from [PORTING.md](PORTING.md). 
 
 | Branch     | Tracks                | Purpose                                                        |
 | ---------- | --------------------- | -------------------------------------------------------------- |
-| `trunk`    | `origin/trunk`        | Default branch for `rea-rs` work. Started as an empty orphan branch. |
+| `trunk`    | `origin/trunk`        | Default branch for `reaxide` work. Started as an empty orphan branch. |
 | `upstream` | none                  | Frozen read-only copy of the official rea repo's `main` at `1cc979c10` (this was `main`). Read with `git show upstream:PATH`. |
 
 | Remote     | URL                                       |
 | ---------- | ----------------------------------------- |
-| `origin`   | `git@github.com:juanmaneo/rea-rs.git`     |
+| `origin`   | `git@github.com:juanmaneo/reaxide.git`     |
 
 - `origin/main` stays on the remote. **Do not delete it.**
 - The `upstream` remote (`https://github.com/morluto/rea.git`) was removed. This repository is a port, not a fork, so the `upstream` branch is a frozen reference that nothing syncs. Refreshing it is a maintainer task.

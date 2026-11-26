@@ -1,4 +1,4 @@
-//! Development tasks for the rea-rs workspace, following the
+//! Development tasks for the reaxide workspace, following the
 //! [cargo xtask](https://github.com/matklad/cargo-xtask) pattern.
 //!
 //! Run with `cargo xtask <TASK> [ARGS...]`. The `xtask` alias lives in

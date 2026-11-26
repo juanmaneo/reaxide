@@ -7,7 +7,7 @@ version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
-repository = "https://github.com/juanmaneo/rea-rs"
+repository = "https://github.com/juanmaneo/reaxide"
 publish = false
 
 [workspace.dependencies]
