@@ -94,13 +94,14 @@ fn note_layout(namesz: u32, descsz: u32, alignment: u64) -> (u64, u64) {
     (descriptor, next)
 }
 
-struct ElfReader<'a> {
-    bytes: &'a [u8],
-    endian: Endian,
+/// A bounds-checked view of one in-memory ELF image.
+pub(crate) struct ElfReader<'a> {
+    pub(crate) bytes: &'a [u8],
+    pub(crate) endian: Endian,
 }
 
 impl<'a> ElfReader<'a> {
-    fn slice(&self, offset: u64, length: u64) -> Result<&'a [u8], ElfNotesFailure> {
+    pub(crate) fn slice(&self, offset: u64, length: u64) -> Result<&'a [u8], ElfNotesFailure> {
         let leaves = || {
             ElfNotesFailure::malformed(format!(
                 "ELF range {offset} + {length} leaves the artifact."
@@ -115,29 +116,31 @@ impl<'a> ElfReader<'a> {
             .ok_or_else(leaves)
     }
 
-    fn require(&self, offset: u64, length: u64) -> Result<(), ElfNotesFailure> {
+    pub(crate) fn require(&self, offset: u64, length: u64) -> Result<(), ElfNotesFailure> {
         self.slice(offset, length).map(drop)
     }
 }
 
-struct ParsedNote<'a> {
-    offset: u64,
-    bytes: u64,
-    namesz: u32,
-    descsz: u32,
-    note_type: u32,
-    owner: &'a [u8],
-    name_bytes: &'a [u8],
-    descriptor: Descriptor<'a>,
+/// One note decoded from a note table.
+pub(crate) struct ParsedNote<'a> {
+    pub(crate) offset: u64,
+    pub(crate) bytes: u64,
+    pub(crate) namesz: u32,
+    pub(crate) descsz: u32,
+    pub(crate) note_type: u32,
+    pub(crate) owner: &'a [u8],
+    pub(crate) name_bytes: &'a [u8],
+    pub(crate) descriptor: Descriptor<'a>,
 }
 
 /// Note-entry admission shared by every table.
-struct EntryBudget {
-    max_entries: u64,
-    examined: u64,
+pub(crate) struct EntryBudget {
+    pub(crate) max_entries: u64,
+    pub(crate) examined: u64,
 }
 
-fn parse_note_stream<'a>(
+/// Decode the notes of one table of `size` bytes at `offset`.
+pub(crate) fn parse_note_stream<'a>(
     reader: &ElfReader<'a>,
     offset: u64,
     size: u64,
