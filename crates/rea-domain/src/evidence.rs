@@ -102,6 +102,17 @@ impl BinaryArchitecture {
             _ => None,
         }
     }
+
+    /// The architecture a direct PE COFF machine value declares, when modeled.
+    pub const fn from_pe_machine(machine: u16) -> Option<Self> {
+        match machine {
+            0x014c => Some(Self::X86),
+            0x8664 => Some(Self::X86_64),
+            0x01c0 | 0x01c2 | 0x01c4 => Some(Self::Arm),
+            0xaa64 => Some(Self::Arm64),
+            _ => None,
+        }
+    }
 }
 
 /// Artifact formats an Evidence subject may declare.

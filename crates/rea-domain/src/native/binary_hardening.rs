@@ -56,6 +56,19 @@ pub const ELF_HARDENING_PROPERTIES: [BinaryHardeningProperty; 10] = [
     BinaryHardeningProperty::Stripped,
 ];
 
+/// PE rows, in report order.
+pub const PE_HARDENING_PROPERTIES: [BinaryHardeningProperty; 9] = [
+    BinaryHardeningProperty::DynamicBase,
+    BinaryHardeningProperty::HighEntropyVa,
+    BinaryHardeningProperty::NxCompat,
+    BinaryHardeningProperty::ForceIntegrity,
+    BinaryHardeningProperty::NoSeh,
+    BinaryHardeningProperty::GuardCf,
+    BinaryHardeningProperty::CfgInstrumented,
+    BinaryHardeningProperty::AuthenticodePresent,
+    BinaryHardeningProperty::DebugRecordPresent,
+];
+
 /// Caller input for `inspect_binary_hardening`.
 ///
 /// [`InspectBinaryHardeningInput::parse`] is the only admission from raw

@@ -8,11 +8,14 @@
 
 #[path = "../../rea-native/tests/elf_notes/fixture.rs"]
 mod fixture;
+#[path = "../../rea-native/tests/pe_hardening/fixture.rs"]
+mod pe_fixture;
 
 use std::cell::Cell;
 use std::fs;
 
 use fixture::{ImageOptions, Ownership, elf_note_fixture};
+use pe_fixture::pe_hardening_fixture;
 use rea_application::binary_diagnostics::hardening::{BinaryHardeningPort, BinaryHardeningService};
 use rea_domain::cancellation::CancellationSignal;
 use rea_domain::error::{AnalysisError, AnalysisErrorKind};
@@ -136,10 +139,34 @@ fn records_ordered_elf_hardening_rows_and_file_ranges_as_evidence() {
 }
 
 #[test]
-fn refuses_pe_and_macho_until_their_readers_are_ported() {
+fn records_pe_hardening_rows_and_subject_identity_as_evidence() {
     let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("program.exe");
+    fs::write(&path, pe_hardening_fixture(64, 0x4160, Some(0x500))).unwrap();
+    let path = path.to_str().unwrap();
+
+    let evidence = run(path, &CancellationSignal::new()).unwrap();
+    evidence.verify().unwrap();
+    let value = serde_json::to_value(&evidence).unwrap();
+    let rows = value["normalized_result"]["images"][0]["rows"]
+        .as_array()
+        .unwrap();
+
+    assert_eq!(value["subject"]["format"], "pe");
+    assert_eq!(value["subject"]["architecture"], "x86_64");
+    assert_eq!(rows.len(), 9);
+    assert_eq!(rows[0]["property"], "dynamic_base");
+    assert_eq!(rows[6]["property"], "cfg_instrumented");
+    assert_eq!(rows[6]["state"], "enabled");
+}
+
+#[test]
+fn refuses_dos_mz_and_macho_until_their_readers_are_ported() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut dos_mz = vec![0; 64];
+    dos_mz[..2].copy_from_slice(b"MZ");
     for (name, bytes) in [
-        ("program.exe", b"MZ".as_slice()),
+        ("program.mz", dos_mz.as_slice()),
         ("program.macho", b"\xfe\xed\xfa\xcf".as_slice()),
     ] {
         let path = dir.path().join(name);

@@ -15,8 +15,9 @@ use rea_domain::evidence::{
 use rea_domain::native::binary_hardening::{
     BINARY_HARDENING_LIMITATIONS, BinaryHardening, BinaryHardeningConfidence,
     BinaryHardeningFormat, BinaryHardeningImageStatus, BinaryHardeningProperty,
-    ELF_HARDENING_PROPERTIES, ImageBits, InspectBinaryHardeningInput,
+    ELF_HARDENING_PROPERTIES, ImageBits, InspectBinaryHardeningInput, PE_HARDENING_PROPERTIES,
 };
+use rea_domain::native::elf::ElfByteOrder;
 use rea_domain::providers::ProviderIdentity;
 use rea_native::elf::BinaryHardeningProvider;
 use serde_json::Value;
@@ -133,14 +134,18 @@ fn evidence(
     let target = EvidenceSubjectTarget {
         path: report.artifact.path.clone(),
         sha256: report.artifact.sha256,
-        format: SubjectFormat::Elf,
+        format: match report.format {
+            BinaryHardeningFormat::Elf => SubjectFormat::Elf,
+            BinaryHardeningFormat::Pe => SubjectFormat::Pe,
+            BinaryHardeningFormat::MachO => SubjectFormat::MachO,
+        },
         architecture: image.architecture,
     };
     Evidence::create(Some(&target), &provider.to_evidence_provider(), observation)
         .map_err(|error| AnalysisError::evidence_integrity(error.to_string()))
 }
 
-/// Validate the ELF-only provider result before it becomes Evidence.
+/// Validate supported ELF and PE provider results before they become Evidence.
 fn valid_report(report: &BinaryHardening, input: &InspectBinaryHardeningInput) -> bool {
     let Some(image) = report.images.first() else {
         return false;
@@ -148,9 +153,35 @@ fn valid_report(report: &BinaryHardening, input: &InspectBinaryHardeningInput) -
     let Some(machine) = image.machine else {
         return false;
     };
-    let expected_architecture = u16::try_from(machine)
-        .ok()
-        .and_then(BinaryArchitecture::from_elf_machine);
+    let Ok(machine) = u16::try_from(machine) else {
+        return false;
+    };
+    let expected_architecture = match report.format {
+        BinaryHardeningFormat::Elf => BinaryArchitecture::from_elf_machine(machine),
+        BinaryHardeningFormat::Pe => {
+            let architecture = BinaryArchitecture::from_pe_machine(machine);
+            let expected_bits = architecture.and_then(|architecture| match architecture {
+                BinaryArchitecture::X86 | BinaryArchitecture::Arm => Some(ImageBits::Bits32),
+                BinaryArchitecture::X86_64 | BinaryArchitecture::Arm64 => Some(ImageBits::Bits64),
+                _ => None,
+            });
+            if expected_bits.is_some_and(|bits| image.bits != Some(bits)) {
+                return false;
+            }
+            architecture
+        }
+        BinaryHardeningFormat::MachO => return false,
+    };
+    let properties: &[BinaryHardeningProperty] = match report.format {
+        BinaryHardeningFormat::Elf => &ELF_HARDENING_PROPERTIES,
+        BinaryHardeningFormat::Pe => &PE_HARDENING_PROPERTIES,
+        BinaryHardeningFormat::MachO => return false,
+    };
+    let format_metadata_valid = match report.format {
+        BinaryHardeningFormat::Elf => image.byte_order.is_some(),
+        BinaryHardeningFormat::Pe => image.byte_order == Some(ElfByteOrder::Little),
+        BinaryHardeningFormat::MachO => false,
+    };
     let artifact_bytes = u64::from(report.artifact.bytes);
     let inside = |range: &rea_domain::native::elf::ElfFileRange| {
         range.bytes > 0
@@ -159,46 +190,30 @@ fn valid_report(report: &BinaryHardening, input: &InspectBinaryHardeningInput) -
     };
     report.artifact.path == input.path
         && artifact_bytes <= input.max_file_bytes
-        && report.format == BinaryHardeningFormat::Elf
         && report.images.len() == 1
         && report
             .limitations
             .iter()
             .map(String::as_str)
             .eq(BINARY_HARDENING_LIMITATIONS)
-        && image.format == BinaryHardeningFormat::Elf
+        && image.format == report.format
         && image.status == BinaryHardeningImageStatus::Parsed
         && image.reason.is_none()
         && image.architecture == expected_architecture
         && image
             .bits
             .is_some_and(|bits| matches!(bits, ImageBits::Bits32 | ImageBits::Bits64))
-        && image.byte_order.is_some()
+        && format_metadata_valid
         && image.slice.is_none()
-        && image.rows.len() == ELF_HARDENING_PROPERTIES.len()
+        && image.rows.len() == properties.len()
         && image
             .rows
             .iter()
-            .zip(ELF_HARDENING_PROPERTIES)
+            .zip(properties.iter().copied())
             .all(|(row, property)| {
                 row.property == property
                     && !row.basis.is_empty()
                     && row.next_probe.is_none()
                     && row.location.as_ref().is_none_or(inside)
             })
-        && image.rows.iter().map(|row| row.property).all(|property| {
-            matches!(
-                property,
-                BinaryHardeningProperty::Pie
-                    | BinaryHardeningProperty::Nx
-                    | BinaryHardeningProperty::Relro
-                    | BinaryHardeningProperty::StackProtector
-                    | BinaryHardeningProperty::Fortify
-                    | BinaryHardeningProperty::CetIbtShstk
-                    | BinaryHardeningProperty::AarchBtiPac
-                    | BinaryHardeningProperty::Rpath
-                    | BinaryHardeningProperty::Runpath
-                    | BinaryHardeningProperty::Stripped
-            )
-        })
 }

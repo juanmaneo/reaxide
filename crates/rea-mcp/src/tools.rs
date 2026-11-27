@@ -88,8 +88,8 @@ const TOOLS: [Tool; 3] = [
     },
     Tool {
         name: "inspect_binary_hardening",
-        description: "Inspect one explicit local ELF32/ELF64 image without executing it or opening a disassembler. Returns ordered PIE, NX, RELRO, stack-protector, FORTIFY_SOURCE, CET, AArch64 BTI/PAC, RPATH, RUNPATH and section-table hardening observations with byte ranges and artifact SHA-256 Evidence. A missing import is not proof that protection is absent, and an undefined import does not establish complete coverage. Reads a stable regular file; malformed ELF headers and exhausted structural limits return no partial success. PE and Mach-O readers have not yet been ported.",
-        path_description: "Absolute filesystem path to an ELF image",
+        description: "Inspect one explicit local ELF32/ELF64 or PE32/PE32+ image without executing it or opening a disassembler. ELF results include ordered PIE, NX, RELRO, stack-protector, FORTIFY_SOURCE, CET, AArch64 BTI/PAC, RPATH, RUNPATH and section-table observations; PE results include DllCharacteristics, GuardFlags, certificate-directory and debug-directory observations. Rows include byte ranges and artifact SHA-256 Evidence. A missing import is not proof that protection is absent, and an undefined import does not establish complete coverage. Reads a stable regular file; malformed structures and exhausted structural limits return no partial success. Mach-O hardening is not yet ported.",
+        path_description: "Absolute filesystem path to an ELF or PE image",
         file_bytes: Budget {
             minimum: 64,
             maximum: MAX_INSPECT_BINARY_HARDENING_FILE_BYTES,

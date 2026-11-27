@@ -5,12 +5,15 @@
 
 #[path = "../../rea-native/tests/elf_notes/fixture.rs"]
 mod fixture;
+#[path = "../../rea-native/tests/pe_hardening/fixture.rs"]
+mod pe_fixture;
 
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
 use fixture::{ImageOptions, Ownership, elf_note_fixture};
+use pe_fixture::pe_hardening_fixture;
 use rea_domain::evidence::Evidence;
 use serde_json::Value;
 
@@ -57,6 +60,30 @@ fn reports_elf_hardening_through_the_public_cli() {
             .unwrap()
             .len(),
         10
+    );
+}
+
+#[test]
+fn reports_pe_hardening_through_the_public_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("program.exe");
+    fs::write(&path, pe_hardening_fixture(64, 0x4160, Some(0x500))).unwrap();
+    let selected = path.to_str().unwrap();
+    let output = rea(&["inspect-binary-hardening", selected, "--json"], None);
+    let value = document(&output, 0);
+    let evidence: Evidence = serde_json::from_value(value.clone()).unwrap();
+    evidence.verify().unwrap();
+
+    assert_eq!(value["operation"], "inspect_binary_hardening");
+    assert_eq!(value["caller_input_path"], selected);
+    assert_eq!(value["subject"]["format"], "pe");
+    assert_eq!(value["normalized_result"]["format"], "pe");
+    assert_eq!(
+        value["normalized_result"]["images"][0]["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        9
     );
 }
 

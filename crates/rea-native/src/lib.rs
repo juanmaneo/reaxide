@@ -10,3 +10,4 @@ mod artifact_read;
 pub mod byte_entropy;
 pub mod elf;
 pub mod erlang;
+pub mod pe;
