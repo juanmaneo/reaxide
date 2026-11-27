@@ -4,4 +4,5 @@
 
 pub mod byte_entropy;
 pub mod elf_notes;
+pub mod hardening;
 pub mod kernel_module;

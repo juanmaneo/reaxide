@@ -47,6 +47,30 @@ impl ElfClass {
             Self::Elf64 => 64,
         }
     }
+
+    /// Width of one `PT_DYNAMIC` entry.
+    pub(crate) const fn dynamic_entry_bytes(self) -> usize {
+        match self {
+            Self::Elf32 => 8,
+            Self::Elf64 => 16,
+        }
+    }
+
+    /// Width of one `SHT_DYNSYM` or `DT_SYMTAB` symbol record.
+    pub(crate) const fn symbol_bytes(self) -> usize {
+        match self {
+            Self::Elf32 => 16,
+            Self::Elf64 => 24,
+        }
+    }
+
+    /// Width of one address-sized word.
+    pub(crate) const fn word_bytes(self) -> usize {
+        match self {
+            Self::Elf32 => 4,
+            Self::Elf64 => 8,
+        }
+    }
 }
 
 /// Byte-order aware fixed-width reads that never panic.
@@ -256,6 +280,62 @@ pub(crate) fn read_elf_program_header(
         })
     };
     read().ok_or_else(|| "ELF program header is truncated".to_owned())
+}
+
+/// One fixed `PT_DYNAMIC` entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ElfDynamicEntry {
+    pub(crate) tag: i64,
+    pub(crate) value: u64,
+}
+
+pub(crate) fn read_elf_dynamic_entry(
+    bytes: &[u8],
+    class: ElfClass,
+    endian: Endian,
+) -> Result<ElfDynamicEntry, String> {
+    let read = || -> Option<ElfDynamicEntry> {
+        if bytes.len() < class.dynamic_entry_bytes() {
+            return None;
+        }
+        // ELF32 tags are signed 32-bit words; widening keeps negative tags.
+        let tag = match class {
+            ElfClass::Elf32 => i64::from(endian.i32(bytes, 0)?),
+            ElfClass::Elf64 => i64::from_ne_bytes(endian.u64(bytes, 0)?.to_ne_bytes()),
+        };
+        Some(ElfDynamicEntry {
+            tag,
+            value: endian.word(class, bytes, class.word_bytes())?,
+        })
+    };
+    read().ok_or_else(|| "ELF dynamic entry is truncated".to_owned())
+}
+
+/// Fixed dynamic-symbol words this crate consumes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ElfSymbol {
+    pub(crate) name_offset: u32,
+    pub(crate) info: u8,
+    pub(crate) section_index: u16,
+}
+
+pub(crate) fn read_elf_symbol(
+    bytes: &[u8],
+    class: ElfClass,
+    endian: Endian,
+) -> Result<ElfSymbol, String> {
+    let wide = class.is_wide();
+    let read = || -> Option<ElfSymbol> {
+        if bytes.len() < class.symbol_bytes() {
+            return None;
+        }
+        Some(ElfSymbol {
+            name_offset: endian.u32(bytes, 0)?,
+            info: *bytes.get(if wide { 4 } else { 12 })?,
+            section_index: endian.u16(bytes, if wide { 6 } else { 14 })?,
+        })
+    };
+    read().ok_or_else(|| "ELF symbol record is truncated".to_owned())
 }
 
 /// Fixed section-header words this crate consumes.

@@ -7,6 +7,8 @@
 
 mod budget;
 mod descriptors;
+mod hardening;
+mod hardening_provider;
 mod header;
 mod image;
 mod kernel_module;
@@ -15,6 +17,8 @@ mod notes;
 mod provider;
 mod section_names;
 
+pub use hardening::{ElfHardeningFailure, parse_elf_hardening};
+pub use hardening_provider::BinaryHardeningProvider;
 pub use kernel_module::parse_kernel_module;
 pub use kernel_module_provider::KernelModuleProvider;
 pub use notes::parse_elf_notes;
@@ -80,6 +84,9 @@ pub enum ElfNotesFailure {
         /// The caller-selected `max_file_bytes`.
         selected_max_file_bytes: u64,
     },
+    /// The caller cancelled an in-progress note-table walk.
+    #[error("inspection was cancelled")]
+    Cancelled,
     /// A read, entry, or text budget was exhausted.
     #[error("{message}")]
     Limit {

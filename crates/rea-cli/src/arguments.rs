@@ -28,6 +28,8 @@ pub enum Command {
     InspectElfNotes(InspectElfNotesArguments),
     /// Inspect Linux kernel module metadata without executing the module
     InspectKernelModule(InspectKernelModuleArguments),
+    /// Inspect ELF hardening properties without executing the image
+    InspectBinaryHardening(InspectBinaryHardeningArguments),
     /// Inspect file-wide and block byte entropy without executing the file
     InspectByteEntropy(InspectByteEntropyArguments),
     /// Inspect Erlang BEAM atoms, exports, imports and Code header without executing bytecode
@@ -62,6 +64,16 @@ pub struct InspectKernelModuleArguments {
     /// sections to examine; exceeding the budget fails without partial success
     #[arg(long)]
     pub max_entries: Option<String>,
+}
+
+/// Arguments of `inspect-binary-hardening`.
+#[derive(Debug, Args)]
+pub struct InspectBinaryHardeningArguments {
+    /// Local ELF32/ELF64 image
+    pub path: String,
+    /// Maximum stable artifact bytes to read (default 64 MiB)
+    #[arg(long)]
+    pub max_file_bytes: Option<String>,
 }
 
 /// Arguments of `inspect-byte-entropy`.

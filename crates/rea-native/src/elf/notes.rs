@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 
+use rea_domain::cancellation::CancellationSignal;
 use rea_domain::digest::Sha256Digest;
 use rea_domain::native::elf::{
     ElfByteOrder, ElfFileRange, ElfFormat, ElfObjectTypeName, HexBytes, InspectedArtifact,
@@ -35,6 +36,7 @@ const HEX_DESCRIPTOR_LIMIT: u32 = 64;
 /// JavaScript `Number.MAX_SAFE_INTEGER`; upstream refuses larger declared
 /// offsets and sizes before range checks, so its messages take precedence.
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+const CANCELLATION_CHECKPOINT_STEPS: u64 = 4096;
 
 const LIMITATIONS: [&str; 2] = [
     "This workflow does not execute the image, resolve runtime notes, or verify GNU build-id uniqueness against package catalogs.",
@@ -79,7 +81,7 @@ fn as_usize(value: u64) -> usize {
 }
 
 /// ELF note padding follows binutils: only a declared alignment of 8 uses 8.
-fn note_alignment(declared: u64) -> u64 {
+pub(crate) fn note_alignment(declared: u64) -> u64 {
     if declared == 8 { 8 } else { 4 }
 }
 
@@ -147,13 +149,21 @@ pub(crate) fn parse_note_stream<'a>(
     alignment: u64,
     entries: &mut EntryBudget,
     text: &mut TextBudget,
+    signal: Option<&CancellationSignal>,
 ) -> Result<Vec<ParsedNote<'a>>, ElfNotesFailure> {
+    ensure_note_walk_active(signal)?;
     // Alignment padding is not read when a note's aligned size equals the
     // declared table, so a short file must fail on the whole table first.
     reader.require(offset, size)?;
     let mut notes = Vec::new();
     let mut at = 0u64;
     while at + NOTE_HEADER_BYTES <= size {
+        if entries
+            .examined
+            .is_multiple_of(CANCELLATION_CHECKPOINT_STEPS)
+        {
+            ensure_note_walk_active(signal)?;
+        }
         entries.examined += 1;
         if entries.examined > entries.max_entries {
             return Err(ElfNotesFailure::Limit {
@@ -205,17 +215,30 @@ pub(crate) fn parse_note_stream<'a>(
         });
         at = next;
     }
-    if at < size
-        && reader
-            .slice(offset + at, size - at)?
-            .iter()
-            .any(|&byte| byte != 0)
-    {
-        return Err(ElfNotesFailure::malformed(
-            "ELF note table has trailing non-zero bytes.",
-        ));
+    if at < size {
+        let trailing = reader.slice(offset + at, size - at)?;
+        for (index, chunk) in trailing.chunks(4096).enumerate() {
+            ensure_note_walk_active(signal)?;
+            if chunk.iter().any(|&byte| byte != 0) {
+                return Err(ElfNotesFailure::malformed(
+                    "ELF note table has trailing non-zero bytes.",
+                ));
+            }
+            if index % 16 == 15 {
+                ensure_note_walk_active(signal)?;
+            }
+        }
     }
+    ensure_note_walk_active(signal)?;
     Ok(notes)
+}
+
+fn ensure_note_walk_active(signal: Option<&CancellationSignal>) -> Result<(), ElfNotesFailure> {
+    if signal.is_some_and(CancellationSignal::is_cancelled) {
+        Err(ElfNotesFailure::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 
 /// Image facts every entry decoder needs.
@@ -497,6 +520,7 @@ pub fn parse_elf_notes(
                 alignment,
                 &mut entry_budget,
                 &mut text,
+                None,
             )?;
             report.push_table(
                 ElfNoteTableKind::Program,
@@ -548,6 +572,7 @@ pub fn parse_elf_notes(
                 alignment,
                 &mut entry_budget,
                 &mut text,
+                None,
             )?;
             report.push_table(
                 ElfNoteTableKind::Section,

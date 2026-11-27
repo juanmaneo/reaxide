@@ -186,7 +186,7 @@ fn an_oversized_message_is_refused_and_the_session_continues() {
 }
 
 #[test]
-fn tools_list_advertises_both_inspect_tools_with_derived_annotations() {
+fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
     let response = exchange_one(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
 
     let tools = result_of(&response)["tools"].as_array().unwrap();
@@ -194,7 +194,14 @@ fn tools_list_advertises_both_inspect_tools_with_derived_annotations() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["inspect_elf_notes", "inspect_kernel_module"]);
+    assert_eq!(
+        names,
+        [
+            "inspect_elf_notes",
+            "inspect_kernel_module",
+            "inspect_binary_hardening",
+        ]
+    );
     for tool in tools {
         assert_eq!(
             tool["annotations"],
@@ -226,6 +233,45 @@ fn tools_list_advertises_both_inspect_tools_with_derived_annotations() {
         tools[1]["inputSchema"]["properties"]["max_entries"]["maximum"],
         65_536
     );
+    assert_eq!(tools[2]["title"], "Inspect Binary Hardening");
+    assert_eq!(
+        tools[2]["inputSchema"]["properties"]["max_file_bytes"]["maximum"],
+        536_870_912
+    );
+    assert!(
+        tools[2]["inputSchema"]["properties"]
+            .get("max_entries")
+            .is_none()
+    );
+}
+
+#[test]
+fn tools_call_returns_binary_hardening_evidence_inline() {
+    let (_dir, path) = write_fixture("program");
+
+    let response = exchange_one(call(
+        3,
+        "inspect_binary_hardening",
+        json!({"path": path.to_str().unwrap()}),
+    ));
+
+    let result = result_of(&response);
+    assert!(result.get("isError").is_none(), "{result}");
+    assert_eq!(
+        result["_meta"],
+        json!({"provenance": {"untrusted_content": true, "source": "analysis_target"}})
+    );
+    let structured = &result["structuredContent"];
+    assert_eq!(structured["operation"], "inspect_binary_hardening");
+    assert_eq!(
+        structured["normalized_result"]["images"][0]["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        10
+    );
+    let evidence: Evidence = serde_json::from_value(structured.clone()).unwrap();
+    evidence.verify().unwrap();
 }
 
 #[test]

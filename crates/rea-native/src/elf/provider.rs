@@ -109,6 +109,7 @@ fn parse_failure(failure: ElfNotesFailure, input: &InspectElfNotesInput) -> Anal
             kind: BinaryFormatFailureKind::Malformed,
             message,
         } => invalid_format(OPERATION, message, None),
+        ElfNotesFailure::Cancelled => AnalysisError::cancelled(OPERATION),
         ElfNotesFailure::Limit { boundary, message } => limit_failure(boundary, message, input),
     }
 }

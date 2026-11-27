@@ -6,12 +6,16 @@
 //! `upstream:src/server/ToolResultDelivery.ts` for result shapes.
 
 use rea_application::binary_diagnostics::{
-    elf_notes::ElfNotesService, kernel_module::KernelModuleService,
+    elf_notes::ElfNotesService, hardening::BinaryHardeningService,
+    kernel_module::KernelModuleService,
 };
 use rea_domain::cancellation::CancellationSignal;
 use rea_domain::error::{AnalysisError, CallerLifetime};
 use rea_domain::evidence::Evidence;
 use rea_domain::json::{JsonLayout, to_json_string};
+use rea_domain::native::binary_hardening::{
+    DEFAULT_INSPECT_BINARY_HARDENING_FILE_BYTES, MAX_INSPECT_BINARY_HARDENING_FILE_BYTES,
+};
 use rea_domain::native::elf_notes::{
     DEFAULT_INSPECT_ELF_NOTE_ENTRIES, DEFAULT_INSPECT_ELF_NOTE_FILE_BYTES,
     MAX_INSPECT_ELF_NOTE_ENTRIES, MAX_INSPECT_ELF_NOTE_FILE_BYTES,
@@ -20,7 +24,7 @@ use rea_domain::native::kernel_module::{
     DEFAULT_INSPECT_KERNEL_MODULE_ENTRIES, DEFAULT_INSPECT_KERNEL_MODULE_FILE_BYTES,
     MAX_INSPECT_KERNEL_MODULE_ENTRIES, MAX_INSPECT_KERNEL_MODULE_FILE_BYTES,
 };
-use rea_native::elf::{ElfNotesProvider, KernelModuleProvider};
+use rea_native::elf::{BinaryHardeningProvider, ElfNotesProvider, KernelModuleProvider};
 use serde_json::{Value, json};
 
 use crate::protocol::RpcError;
@@ -39,13 +43,13 @@ struct Tool {
     description: &'static str,
     path_description: &'static str,
     file_bytes: Budget,
-    entries: Budget,
+    entries: Option<Budget>,
     run: fn(Option<&Value>, &CancellationSignal) -> Result<Evidence, AnalysisError>,
 }
 
 const FILE_BYTES_DESCRIPTION: &str = "Maximum stable artifact bytes to read (default 64 MiB)";
 
-const TOOLS: [Tool; 2] = [
+const TOOLS: [Tool; 3] = [
     Tool {
         name: "inspect_elf_notes",
         description: "Inspect one explicit local ELF32/ELF64 image's PT_NOTE program headers and SHT_NOTE sections without executing it or opening a disassembler. Returns note-table file ranges, owners, types, descriptor SHA-256 and hex previews, plus GNU build-id, ABI-tag and gold-version fields and Linux CORE process, mapping, signal, and auxv notes when those descriptors match. A missing table is observed absence of those declarations, not proof the image never carried notes in another container. Reads a stable regular file; malformed ELF headers, truncated notes and exhausted budgets return no partial success. Portable on supported Node hosts; no debug package or catalog is required.",
@@ -56,12 +60,12 @@ const TOOLS: [Tool; 2] = [
             default: DEFAULT_INSPECT_ELF_NOTE_FILE_BYTES,
             description: FILE_BYTES_DESCRIPTION,
         },
-        entries: Budget {
+        entries: Some(Budget {
             minimum: 1,
             maximum: MAX_INSPECT_ELF_NOTE_ENTRIES,
             default: DEFAULT_INSPECT_ELF_NOTE_ENTRIES,
             description: "Maximum note entries to examine across every table; exceeding the budget fails without partial success",
-        },
+        }),
         run: run_elf_notes,
     },
     Tool {
@@ -74,13 +78,26 @@ const TOOLS: [Tool; 2] = [
             default: DEFAULT_INSPECT_KERNEL_MODULE_FILE_BYTES,
             description: FILE_BYTES_DESCRIPTION,
         },
-        entries: Budget {
+        entries: Some(Budget {
             minimum: 1,
             maximum: MAX_INSPECT_KERNEL_MODULE_ENTRIES,
             default: DEFAULT_INSPECT_KERNEL_MODULE_ENTRIES,
             description: "Maximum .modinfo and __versions entries plus file-backed __ksymtab* sections to examine; exceeding the budget fails without partial success",
-        },
+        }),
         run: run_kernel_module,
+    },
+    Tool {
+        name: "inspect_binary_hardening",
+        description: "Inspect one explicit local ELF32/ELF64 image without executing it or opening a disassembler. Returns ordered PIE, NX, RELRO, stack-protector, FORTIFY_SOURCE, CET, AArch64 BTI/PAC, RPATH, RUNPATH and section-table hardening observations with byte ranges and artifact SHA-256 Evidence. A missing import is not proof that protection is absent, and an undefined import does not establish complete coverage. Reads a stable regular file; malformed ELF headers and exhausted structural limits return no partial success. PE and Mach-O readers have not yet been ported.",
+        path_description: "Absolute filesystem path to an ELF image",
+        file_bytes: Budget {
+            minimum: 64,
+            maximum: MAX_INSPECT_BINARY_HARDENING_FILE_BYTES,
+            default: DEFAULT_INSPECT_BINARY_HARDENING_FILE_BYTES,
+            description: FILE_BYTES_DESCRIPTION,
+        },
+        entries: None,
+        run: run_binary_hardening,
     },
 ];
 
@@ -96,6 +113,13 @@ fn run_kernel_module(
     signal: &CancellationSignal,
 ) -> Result<Evidence, AnalysisError> {
     KernelModuleService::new(KernelModuleProvider).inspect(arguments, signal)
+}
+
+fn run_binary_hardening(
+    arguments: Option<&Value>,
+    signal: &CancellationSignal,
+) -> Result<Evidence, AnalysisError> {
+    BinaryHardeningService::new(BinaryHardeningProvider).inspect(arguments, signal)
 }
 
 /// The `tools/list` entries, in catalog order.
@@ -143,7 +167,7 @@ pub fn call(params: Option<&Value>) -> Result<Value, RpcError> {
     })
 }
 
-/// Both tools return target-derived text on success and on failure, so every
+/// Inspect tools return target-derived text on success and on failure, so every
 /// result carries upstream's untrusted-content marker.
 fn tool_result(structured: Value, is_error: bool) -> Value {
     let text = to_json_string(&structured, JsonLayout::Compact);
@@ -161,18 +185,23 @@ fn tool_result(structured: Value, is_error: bool) -> Value {
 }
 
 fn input_schema(tool: &Tool) -> Value {
+    let mut properties = serde_json::Map::new();
+    properties.insert(
+        "path".into(),
+        json!({
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^\\x00]*$",
+            "description": tool.path_description,
+        }),
+    );
+    properties.insert("max_file_bytes".into(), budget_schema(&tool.file_bytes));
+    if let Some(entries) = &tool.entries {
+        properties.insert("max_entries".into(), budget_schema(entries));
+    }
     json!({
         "type": "object",
-        "properties": {
-            "path": {
-                "type": "string",
-                "minLength": 1,
-                "pattern": "^[^\\x00]*$",
-                "description": tool.path_description,
-            },
-            "max_file_bytes": budget_schema(&tool.file_bytes),
-            "max_entries": budget_schema(&tool.entries),
-        },
+        "properties": properties,
         "required": ["path"],
         "additionalProperties": false,
     })

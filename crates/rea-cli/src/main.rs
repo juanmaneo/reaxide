@@ -8,6 +8,7 @@
 
 mod arguments;
 mod evidence_command;
+mod inspect_binary_hardening;
 mod inspect_byte_entropy;
 mod inspect_elf_notes;
 mod inspect_erlang_beam;
@@ -38,6 +39,9 @@ fn main() -> ExitCode {
     let code = match cli.command {
         Command::InspectElfNotes(arguments) => inspect_elf_notes::run(&arguments, controls),
         Command::InspectKernelModule(arguments) => inspect_kernel_module::run(&arguments, controls),
+        Command::InspectBinaryHardening(arguments) => {
+            inspect_binary_hardening::run(&arguments, controls)
+        }
         Command::InspectByteEntropy(arguments) => inspect_byte_entropy::run(&arguments, controls),
         Command::InspectErlangBeam(arguments) => inspect_erlang_beam::run(&arguments, controls),
         Command::Mcp => mcp::run(),

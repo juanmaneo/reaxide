@@ -53,6 +53,11 @@ fn as_u64(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
 
+/// The file offset of table entry `index`, given the table's first byte.
+fn entry_offset(table_offset: u64, index: usize, width: usize) -> u64 {
+    table_offset.saturating_add(as_u64(index).saturating_mul(as_u64(width)))
+}
+
 /// `offset..offset + size` when it lies inside `length` bytes.
 pub(crate) fn file_range(length: usize, offset: u64, size: u64) -> Option<Range<usize>> {
     let available = as_u64(length);
@@ -232,12 +237,18 @@ fn read_tables(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ProgramRecord {
     pub(crate) header: ElfProgramHeader,
+    /// The header's file offset: the program table offset plus its index times
+    /// the table entry width.
+    pub(crate) header_offset: u64,
 }
 
 /// One section header in table order, with its decoded name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SectionRecord {
     pub(crate) header: ElfSectionHeader,
+    /// The header's file offset: the section table offset plus its index times
+    /// the table entry width.
+    pub(crate) header_offset: u64,
     /// The name's range within [`ElfDirectory::names`], when the name is known.
     pub(crate) name: Option<Range<usize>>,
     /// Whether the section has file bytes it declares inside the image.
@@ -316,6 +327,58 @@ pub(crate) fn admit_load_sizes(
     Ok(())
 }
 
+/// Upstream `assertElfDeclaredRangesFromBuffer`: every program header that
+/// declares file bytes, and every section but the null and `SHT_NOBITS`
+/// sections, must lie inside the file. Checks run in table order, programs
+/// first.
+pub(crate) fn admit_declared_ranges(
+    bytes: &[u8],
+    directory: &ElfDirectory<'_>,
+) -> Result<(), ElfImageFailure> {
+    for (index, program) in directory.programs.iter().enumerate() {
+        if program.header.program_type == 0 {
+            continue;
+        }
+        admit_declared_range(
+            bytes.len(),
+            "program",
+            index,
+            program.header.offset,
+            program.header.file_size,
+        )?;
+    }
+    for (index, section) in directory.sections.iter().enumerate() {
+        if matches!(section.header.section_type, SHT_NULL | SHT_NOBITS) {
+            continue;
+        }
+        admit_declared_range(
+            bytes.len(),
+            "section",
+            index,
+            section.header.offset,
+            section.header.size,
+        )?;
+    }
+    Ok(())
+}
+
+fn admit_declared_range(
+    file_bytes: usize,
+    kind: &str,
+    index: usize,
+    offset: u64,
+    size: u64,
+) -> Result<(), ElfImageFailure> {
+    let file = u128::from(as_u64(file_bytes));
+    let (start, end) = (u128::from(offset), u128::from(offset) + u128::from(size));
+    if size != 0 && (start > file || end - start > file - start) {
+        return Err(malformed(format!(
+            "truncated ELF {kind} {index}: declared file range {offset}..{end} exceeds the {file_bytes}-byte file"
+        )));
+    }
+    Ok(())
+}
+
 /// A section-name lookup, cached by name offset so repeated names are
 /// examined and charged once.
 #[derive(Clone)]
@@ -341,9 +404,12 @@ pub(crate) fn read_elf_directory(bytes: &[u8]) -> Result<ElfDirectory<'_>, ElfIm
             tables.program_offset,
             u128::from(tables.program_count) * u128::from(tables.program_width),
         )?;
-        for record in table.chunks_exact(width) {
+        for (index, record) in table.chunks_exact(width).enumerate() {
             let header = read_elf_program_header(record, class, endian).map_err(malformed)?;
-            programs.push(ProgramRecord { header });
+            programs.push(ProgramRecord {
+                header,
+                header_offset: entry_offset(tables.program_offset, index, width),
+            });
         }
     }
 
@@ -401,7 +467,7 @@ pub(crate) fn read_elf_directory(bytes: &[u8]) -> Result<ElfDirectory<'_>, ElfIm
         }
         let mut cache: HashMap<u32, CachedName> = HashMap::new();
         let mut name_bytes = 0_usize;
-        for record in table.chunks_exact(width) {
+        for (index, record) in table.chunks_exact(width).enumerate() {
             let section = read_elf_section_header(record, class, endian).map_err(malformed)?;
             let mut name = None;
             if names_available {
@@ -450,6 +516,7 @@ pub(crate) fn read_elf_directory(bytes: &[u8]) -> Result<ElfDirectory<'_>, ElfIm
                 && file_range(bytes.len(), section.offset, section.size).is_some();
             sections.push(SectionRecord {
                 header: section,
+                header_offset: entry_offset(tables.section_offset, index, width),
                 name,
                 file_backed,
             });
