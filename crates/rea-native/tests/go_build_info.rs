@@ -322,6 +322,18 @@ fn reads_named_build_info_sections_and_prefers_them_to_load_fallbacks() {
 }
 
 #[test]
+fn reads_inline_payload_spilling_past_the_named_section_within_its_load_mapping() {
+    let mut bytes = named_build_info_elf(1536);
+    let build_info = SECTION_HEADERS_OFFSET + 2 * 64;
+    put64(&mut bytes, build_info + 32, 32);
+
+    let info = parse_elf_go_build_info(&bytes).unwrap().unwrap();
+    assert_eq!(info.header_offset, 1536);
+    assert_eq!(info.go_version.as_deref(), Some("go1.26.0"));
+    assert_eq!(info.module.path.as_deref(), Some("example.com/demo"));
+}
+
+#[test]
 fn validates_named_build_info_section_contracts() {
     let mut wrong_type = named_build_info_elf(HEADER_OFFSET);
     let build_info = SECTION_HEADERS_OFFSET + 2 * 64;
@@ -407,6 +419,17 @@ fn reads_32_bit_big_endian_pointer_metadata() {
     let bytes = sectionless_elf32_big_endian_pointer();
     let info = parse_elf_go_build_info(&bytes).unwrap().unwrap();
 
+    assert_eq!(info.encoding, GoBuildInfoEncoding::Pointer);
+    assert_eq!(info.go_version.as_deref(), Some("go1.26.0"));
+    assert_eq!(info.module.path.as_deref(), Some("example.com/demo"));
+}
+
+#[test]
+fn reads_32_bit_pointer_metadata_in_a_64_bit_elf_image() {
+    let mut bytes = sectionless_elf(HEADER_OFFSET);
+    write_pointer_build_info_with(&mut bytes, HEADER_OFFSET, 4, true);
+
+    let info = parse_elf_go_build_info(&bytes).unwrap().unwrap();
     assert_eq!(info.encoding, GoBuildInfoEncoding::Pointer);
     assert_eq!(info.go_version.as_deref(), Some("go1.26.0"));
     assert_eq!(info.module.path.as_deref(), Some("example.com/demo"));
