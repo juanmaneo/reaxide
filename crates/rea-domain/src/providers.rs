@@ -27,6 +27,13 @@ impl ProviderIdentity {
     }
 }
 
+/// Portable, execution-free Apple .ips crash-report decoding.
+pub const APPLE_IPS_PROVIDER: ProviderIdentity = ProviderIdentity {
+    id: "rea-apple-ips",
+    name: "REA Apple IPS parser",
+    version: "1",
+};
+
 /// Portable, execution-free ELF note-table decoding.
 pub const ELF_NOTES_PROVIDER: ProviderIdentity = ProviderIdentity {
     id: "rea-elf-notes",
@@ -81,5 +88,12 @@ pub const PE_IMPORTS_PROVIDER: ProviderIdentity = ProviderIdentity {
 pub const PE_LOAD_CONFIG_PROVIDER: ProviderIdentity = ProviderIdentity {
     id: "rea-pe-load-config",
     name: "REA PE TLS/load-config parser",
+    version: "1",
+};
+
+/// Portable, execution-free cargo-auditable Rust dependency metadata decoding.
+pub const RUST_BINARY_PROVIDER: ProviderIdentity = ProviderIdentity {
+    id: "rust-auditable",
+    name: "REA Rust dependency reader",
     version: "1",
 };

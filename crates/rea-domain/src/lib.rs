@@ -19,3 +19,4 @@ pub mod input;
 pub mod json;
 pub mod native;
 pub mod providers;
+pub mod rust_binary;

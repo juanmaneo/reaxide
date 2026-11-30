@@ -6,6 +6,7 @@
 //!
 //! Upstream reference: `upstream:src/native/`.
 
+pub mod apple_ips;
 mod artifact_read;
 pub mod byte_entropy;
 pub mod elf;

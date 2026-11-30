@@ -31,6 +31,7 @@ pub use notes::parse_elf_notes;
 pub use provider::ElfNotesProvider;
 
 pub(crate) use descriptors::latin1;
+pub(crate) use image::{ElfDirectory, read_elf_directory};
 
 /// Whether a format failure is malformed input or an unsupported feature.
 ///

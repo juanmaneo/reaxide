@@ -60,13 +60,13 @@ struct PeDataDirectory {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct PeSection {
-    pub(super) name: String,
-    pub(super) virtual_address: u32,
-    pub(super) virtual_size: u32,
-    pub(super) raw_size: u32,
-    pub(super) raw_offset: u32,
-    pub(super) characteristics: u32,
+pub(crate) struct PeSection {
+    pub(crate) name: String,
+    pub(crate) virtual_address: u32,
+    pub(crate) virtual_size: u32,
+    pub(crate) raw_size: u32,
+    pub(crate) raw_offset: u32,
+    pub(crate) characteristics: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -83,19 +83,19 @@ pub(super) struct ZeroFill {
 }
 
 #[derive(Debug)]
-pub(super) struct PeImage<'a> {
-    pub(super) bytes: &'a [u8],
-    pub(super) machine: u16,
-    pub(super) bits: u8,
-    pub(super) image_base: u64,
-    pub(super) section_alignment: u32,
-    pub(super) file_alignment: u32,
+pub(crate) struct PeImage<'a> {
+    pub(crate) bytes: &'a [u8],
+    pub(crate) machine: u16,
+    pub(crate) bits: u8,
+    pub(crate) image_base: u64,
+    pub(crate) section_alignment: u32,
+    pub(crate) file_alignment: u32,
     optional_offset: usize,
     dll_characteristics: u16,
     directories: Vec<PeDataDirectory>,
-    pub(super) sections: Vec<PeSection>,
-    pub(super) mappings: Vec<Mapping>,
-    pub(super) zero_fills: Vec<ZeroFill>,
+    pub(crate) sections: Vec<PeSection>,
+    pub(crate) mappings: Vec<Mapping>,
+    pub(crate) zero_fills: Vec<ZeroFill>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -218,7 +218,7 @@ pub fn parse_pe_hardening(
     })
 }
 
-pub(super) fn read_pe_image<'a>(
+pub(crate) fn read_pe_image<'a>(
     bytes: &'a [u8],
     signal: &CancellationSignal,
 ) -> Result<PeImage<'a>, PeHardeningFailure> {

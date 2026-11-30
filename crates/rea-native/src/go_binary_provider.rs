@@ -139,10 +139,10 @@ impl GoBinaryProvider {
     }
 }
 
-struct SelectedNativeImage<'a> {
-    bytes: &'a [u8],
-    file_offset: usize,
-    selection: Option<GoBinarySelectedSlice>,
+pub(crate) struct SelectedNativeImage<'a> {
+    pub(crate) bytes: &'a [u8],
+    pub(crate) file_offset: usize,
+    pub(crate) selection: Option<GoBinarySelectedSlice>,
 }
 
 #[derive(Clone, Copy)]
@@ -160,7 +160,7 @@ struct FatContainer {
     slices: Vec<FatSlice>,
 }
 
-fn select_native_image<'a>(
+pub(crate) fn select_native_image<'a>(
     bytes: &'a [u8],
     architecture: Option<GoBinaryArchitecture>,
     path: &str,
