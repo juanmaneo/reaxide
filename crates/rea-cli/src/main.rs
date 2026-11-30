@@ -14,6 +14,7 @@ mod inspect_elf_notes;
 mod inspect_erlang_beam;
 mod inspect_go_binary;
 mod inspect_kernel_module;
+mod inspect_pe_imports;
 mod interrupt;
 mod mcp;
 mod output;
@@ -40,6 +41,7 @@ fn main() -> ExitCode {
     let code = match cli.command {
         Command::InspectElfNotes(arguments) => inspect_elf_notes::run(&arguments, controls),
         Command::InspectKernelModule(arguments) => inspect_kernel_module::run(&arguments, controls),
+        Command::InspectPeImports(arguments) => inspect_pe_imports::run(&arguments, controls),
         Command::InspectBinaryHardening(arguments) => {
             inspect_binary_hardening::run(&arguments, controls)
         }

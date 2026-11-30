@@ -69,3 +69,10 @@ pub const GO_BINARY_PROVIDER: ProviderIdentity = ProviderIdentity {
     name: "REA Go build-information reader",
     version: "1",
 };
+
+/// Portable, execution-free PE import and delay-load directory decoding.
+pub const PE_IMPORTS_PROVIDER: ProviderIdentity = ProviderIdentity {
+    id: "rea-pe-imports",
+    name: "REA PE import parser",
+    version: "1",
+};

@@ -85,9 +85,11 @@ pub(super) struct ZeroFill {
 #[derive(Debug)]
 pub(super) struct PeImage<'a> {
     pub(super) bytes: &'a [u8],
-    machine: u16,
-    bits: u8,
+    pub(super) machine: u16,
+    pub(super) bits: u8,
     pub(super) image_base: u64,
+    pub(super) section_alignment: u32,
+    pub(super) file_alignment: u32,
     optional_offset: usize,
     dll_characteristics: u16,
     directories: Vec<PeDataDirectory>,
@@ -272,6 +274,8 @@ pub(super) fn read_pe_image<'a>(
         u64::from(read_u32(optional, image_base_offset, "PE optional header")?)
     };
     let size_of_headers = read_u32(optional, 60, "PE optional header")?;
+    let section_alignment = read_u32(optional, 32, "PE optional header")?;
+    let file_alignment = read_u32(optional, 36, "PE optional header")?;
     validate_machine_magic(machine, magic, &directories)?;
 
     let table_offset = optional_offset
@@ -355,6 +359,8 @@ pub(super) fn read_pe_image<'a>(
         machine,
         bits,
         image_base,
+        section_alignment,
+        file_alignment,
         optional_offset,
         dll_characteristics,
         directories,
@@ -890,6 +896,13 @@ impl PeImage<'_> {
             ));
         }
         Ok(mapped)
+    }
+
+    /// The `(address, size)` of data directory `index`, when the header declares it.
+    pub(super) fn data_directory(&self, index: usize) -> Option<(u32, u32)> {
+        self.directories
+            .get(index)
+            .map(|directory| (directory.address, directory.size))
     }
 
     fn rva_of(&self, address: u128) -> Option<u32> {

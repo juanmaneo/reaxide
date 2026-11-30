@@ -204,6 +204,7 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
             "inspect_binary_hardening",
             "inspect_byte_entropy",
             "inspect_erlang_beam",
+            "inspect_pe_imports",
             "inspect_go_binary",
         ]
     );
@@ -255,13 +256,43 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
     );
     assert_eq!(tools[3]["title"], "Inspect Byte Entropy");
     assert_eq!(tools[4]["title"], "Inspect Erlang Beam");
-    assert_eq!(tools[5]["title"], "Inspect Go Binary");
+    assert_eq!(tools[5]["title"], "Inspect Pe Imports");
     assert_eq!(
-        tools[5]["inputSchema"]["properties"]["architecture"]["enum"],
-        json!(["x86", "x86_64", "arm", "arm64"])
+        tools[5]["inputSchema"]["properties"]["max_file_bytes"]["minimum"],
+        64
+    );
+    assert_eq!(
+        tools[5]["inputSchema"]["properties"]["max_file_bytes"]["maximum"],
+        536_870_912
+    );
+    assert_eq!(
+        tools[5]["inputSchema"]["properties"]["max_dlls"]["default"],
+        256
+    );
+    assert_eq!(
+        tools[5]["inputSchema"]["properties"]["max_dlls"]["maximum"],
+        4096
+    );
+    assert_eq!(
+        tools[5]["inputSchema"]["properties"]["max_functions"]["default"],
+        8192
+    );
+    assert_eq!(
+        tools[5]["inputSchema"]["properties"]["max_functions"]["maximum"],
+        262_144
     );
     assert!(
         tools[5]["inputSchema"]["properties"]
+            .get("detail")
+            .is_none()
+    );
+    assert_eq!(tools[6]["title"], "Inspect Go Binary");
+    assert_eq!(
+        tools[6]["inputSchema"]["properties"]["architecture"]["enum"],
+        json!(["x86", "x86_64", "arm", "arm64"])
+    );
+    assert!(
+        tools[6]["inputSchema"]["properties"]
             .get("max_file_bytes")
             .is_none()
     );
@@ -513,10 +544,16 @@ fn tools_call_refuses_summary_detail_until_retention_is_ported() {
         "inspect_erlang_beam",
         json!({"path": path.to_str().unwrap(), "detail": "summary"}),
     ));
+    let pe_imports = exchange_one(call(
+        15,
+        "inspect_pe_imports",
+        json!({"path": path.to_str().unwrap(), "detail": "summary"}),
+    ));
 
     for (response, operation) in [
         (&entropy, "inspect_byte_entropy"),
         (&beam, "inspect_erlang_beam"),
+        (&pe_imports, "inspect_pe_imports"),
     ] {
         let result = result_of(response);
         assert_eq!(result["isError"], true, "{result}");

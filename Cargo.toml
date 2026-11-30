@@ -28,6 +28,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order", "float_roundtrip"] }
 # Evidence and artifact digests.
 sha2 = "0.11.1"
+# MD5 for pefile-compatible import hashes (`imphash`), not for security.
+md-5 = "0.11.0"
 # Shortest round-trip float digits for JavaScript-compatible number text.
 ryu = "1.0.23"
 # Typed error enums.

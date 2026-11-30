@@ -9,6 +9,7 @@
 use rea_application::binary_diagnostics::{
     byte_entropy::ByteEntropyService, elf_notes::ElfNotesService,
     hardening::BinaryHardeningService, kernel_module::KernelModuleService,
+    pe_imports::PeImportsService,
 };
 use rea_application::erlang::beam::BeamService;
 use rea_application::go::binary::GoBinaryService;
@@ -37,10 +38,17 @@ use rea_domain::native::kernel_module::{
     DEFAULT_INSPECT_KERNEL_MODULE_ENTRIES, DEFAULT_INSPECT_KERNEL_MODULE_FILE_BYTES,
     MAX_INSPECT_KERNEL_MODULE_ENTRIES, MAX_INSPECT_KERNEL_MODULE_FILE_BYTES,
 };
+use rea_domain::native::pe_imports::{
+    DEFAULT_INSPECT_PE_IMPORT_DLLS, DEFAULT_INSPECT_PE_IMPORT_FILE_BYTES,
+    DEFAULT_INSPECT_PE_IMPORT_FUNCTIONS, MAX_INSPECT_PE_IMPORT_DLLS,
+    MAX_INSPECT_PE_IMPORT_FILE_BYTES, MAX_INSPECT_PE_IMPORT_FUNCTIONS,
+    MIN_INSPECT_PE_IMPORT_FILE_BYTES,
+};
 use rea_native::GoBinaryProvider;
 use rea_native::byte_entropy::ByteEntropyProvider;
 use rea_native::elf::{BinaryHardeningProvider, ElfNotesProvider, KernelModuleProvider};
 use rea_native::erlang::BeamProvider;
+use rea_native::pe::PeImportsProvider;
 use serde_json::{Value, json};
 
 use crate::protocol::RpcError;
@@ -67,7 +75,7 @@ struct Tool {
 
 const FILE_BYTES_DESCRIPTION: &str = "Maximum stable artifact bytes to read (default 64 MiB)";
 
-const TOOLS: [Tool; 6] = [
+const TOOLS: [Tool; 7] = [
     Tool {
         name: "inspect_elf_notes",
         description: "Inspect one explicit local ELF32/ELF64 image's PT_NOTE program headers and SHT_NOTE sections without executing it or opening a disassembler. Returns note-table file ranges, owners, types, descriptor SHA-256 and hex previews, plus GNU build-id, ABI-tag and gold-version fields and Linux CORE process, mapping, signal, and auxv notes when those descriptors match. A missing table is observed absence of those declarations, not proof the image never carried notes in another container. Reads a stable regular file; malformed ELF headers, truncated notes and exhausted budgets return no partial success. Portable on supported Node hosts; no debug package or catalog is required.",
@@ -211,6 +219,42 @@ const TOOLS: [Tool; 6] = [
         run: run_erlang_beam,
     },
     Tool {
+        name: "inspect_pe_imports",
+        description: "Inspect one explicit local PE32/PE32+ image's IMAGE_DIRECTORY_ENTRY_IMPORT and delay-load tables without executing it or opening a disassembler. Returns DLL names, named and ordinal functions, ILT/IAT RVAs, delay-load descriptors, and the pefile import hash of the standard import table, withheld with a reason when that table is partial or pefile would hash a different row sequence. A missing import directory is observed absence of that table, not proof the image never imported APIs through another table or overlay. Bound snapshots, loaded IAT contents and export-forward resolution remain unobserved. Reads a stable regular file; malformed PE headers and exhausted DLL or function budgets return no partial success. Unreadable names or thunks and descriptors missing a required table are reported as partial coverage with issues. Complete output only; summary detail is not available.",
+        path_description: "Absolute filesystem path to a PE32/PE32+ image",
+        integers: &[
+            (
+                "max_file_bytes",
+                IntegerMember {
+                    minimum: MIN_INSPECT_PE_IMPORT_FILE_BYTES,
+                    maximum: MAX_INSPECT_PE_IMPORT_FILE_BYTES,
+                    default: Some(DEFAULT_INSPECT_PE_IMPORT_FILE_BYTES),
+                    description: FILE_BYTES_DESCRIPTION,
+                },
+            ),
+            (
+                "max_dlls",
+                IntegerMember {
+                    minimum: 1,
+                    maximum: MAX_INSPECT_PE_IMPORT_DLLS,
+                    default: Some(DEFAULT_INSPECT_PE_IMPORT_DLLS),
+                    description: "Maximum import and delay-load descriptors to examine; exceeding the budget fails without partial success",
+                },
+            ),
+            (
+                "max_functions",
+                IntegerMember {
+                    minimum: 1,
+                    maximum: MAX_INSPECT_PE_IMPORT_FUNCTIONS,
+                    default: Some(DEFAULT_INSPECT_PE_IMPORT_FUNCTIONS),
+                    description: "Maximum imported functions to examine across every table; exceeding the budget fails without partial success",
+                },
+            ),
+        ],
+        architecture: false,
+        run: run_pe_imports,
+    },
+    Tool {
         name: "inspect_go_binary",
         description: "Inspect embedded Go compiler, module and build settings in one explicit local ELF, PE, thin Mach-O or caller-selected universal Mach-O slice. Reads stable bytes without installing Go, opening a disassembler, executing the target, writing temporary files or accessing the network. Preserves the original artifact identity and file-relative build-info ranges; absent metadata does not establish that the image is not Go.",
         path_description: "Absolute filesystem path to a Go executable or library",
@@ -253,6 +297,13 @@ fn run_erlang_beam(
     signal: &CancellationSignal,
 ) -> Result<Evidence, AnalysisError> {
     BeamService::new(BeamProvider).inspect(arguments, signal)
+}
+
+fn run_pe_imports(
+    arguments: Option<&Value>,
+    signal: &CancellationSignal,
+) -> Result<Evidence, AnalysisError> {
+    PeImportsService::new(PeImportsProvider).inspect(arguments, signal)
 }
 
 fn run_go_binary(

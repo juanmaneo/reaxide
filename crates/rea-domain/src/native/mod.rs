@@ -7,3 +7,4 @@ pub mod byte_entropy;
 pub mod elf;
 pub mod elf_notes;
 pub mod kernel_module;
+pub mod pe_imports;

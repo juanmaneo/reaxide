@@ -28,6 +28,8 @@ pub enum Command {
     InspectElfNotes(InspectElfNotesArguments),
     /// Inspect Linux kernel module metadata without executing the module
     InspectKernelModule(InspectKernelModuleArguments),
+    /// Inspect PE import and delay-load tables without executing the image
+    InspectPeImports(InspectPeImportsArguments),
     /// Inspect ELF hardening properties without executing the image
     InspectBinaryHardening(InspectBinaryHardeningArguments),
     /// Inspect file-wide and block byte entropy without executing the file
@@ -66,6 +68,22 @@ pub struct InspectKernelModuleArguments {
     /// sections to examine; exceeding the budget fails without partial success
     #[arg(long)]
     pub max_entries: Option<String>,
+}
+
+/// Arguments of `inspect-pe-imports`.
+#[derive(Debug, Args)]
+pub struct InspectPeImportsArguments {
+    /// Local PE32/PE32+ image
+    pub path: String,
+    /// Maximum stable artifact bytes to read (default 64 MiB)
+    #[arg(long)]
+    pub max_file_bytes: Option<String>,
+    /// Maximum import and delay-load descriptors to examine (default 256)
+    #[arg(long)]
+    pub max_dlls: Option<String>,
+    /// Maximum imported functions across every table (default 8192)
+    #[arg(long)]
+    pub max_functions: Option<String>,
 }
 
 /// Arguments of `inspect-binary-hardening`.
