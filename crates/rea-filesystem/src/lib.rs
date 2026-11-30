@@ -9,10 +9,12 @@
 
 pub mod caller_path;
 pub mod errno;
+pub mod range_read;
 pub mod stable_read;
 
 pub use caller_path::{RelativeWorkingDirectory, absolute_caller_path};
 pub use errno::{ErrnoCode, is_no_follow_symlink};
+pub use range_read::{RangeReadError, read_file_handle_range};
 pub use stable_read::{
     ChangeStage, StableArtifact, StableReadError, StreamEvent, StreamFailure, read_stable_artifact,
     stream_stable_artifact,
