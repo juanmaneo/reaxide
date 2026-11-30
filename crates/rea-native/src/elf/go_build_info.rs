@@ -51,23 +51,23 @@ impl From<ElfImageFailure> for GoBuildInfoFailure {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct SearchRange {
-    address: u64,
-    offset: usize,
-    size: usize,
+pub(crate) struct SearchRange {
+    pub(crate) address: u64,
+    pub(crate) offset: usize,
+    pub(crate) size: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct FileMapping {
-    address: u128,
-    offset: u64,
-    size: u64,
+pub(crate) struct FileMapping {
+    pub(crate) address: u128,
+    pub(crate) offset: u64,
+    pub(crate) size: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct ZeroFill {
-    address: u128,
-    size: u64,
+pub(crate) struct ZeroFill {
+    pub(crate) address: u128,
+    pub(crate) size: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -106,15 +106,11 @@ pub fn parse_elf_go_build_info(bytes: &[u8]) -> Result<Option<GoBuildInfo>, GoBu
                 size: segment.file_size,
             });
             if segment.flags & PF_W != 0 && segment.flags & PF_X == 0 {
-                search_ranges.push((
-                    SearchRange {
-                        address: segment.virtual_address,
-                        offset: range.start,
-                        size: range.len(),
-                    },
-                    segment.offset,
-                    segment.file_size,
-                ));
+                search_ranges.push(SearchRange {
+                    address: segment.virtual_address,
+                    offset: range.start,
+                    size: range.len(),
+                });
             }
         }
         if segment.memory_size > segment.file_size {
@@ -164,21 +160,36 @@ pub fn parse_elf_go_build_info(bytes: &[u8]) -> Result<Option<GoBuildInfo>, GoBu
             ));
         }
         search_ranges.clear();
-        search_ranges.push((
-            SearchRange {
-                address: header.address,
-                offset: file_range.start,
-                size: file_range.len(),
-            },
-            header.offset,
-            header.size,
-        ));
+        search_ranges.push(SearchRange {
+            address: header.address,
+            offset: file_range.start,
+            size: file_range.len(),
+        });
     }
 
+    parse_go_build_info(
+        bytes,
+        &mappings,
+        &zero_fills,
+        search_ranges,
+        directory.endian.little,
+    )
+}
+
+pub(crate) fn parse_go_build_info(
+    bytes: &[u8],
+    mappings: &[FileMapping],
+    zero_fills: &[ZeroFill],
+    search_ranges: Vec<SearchRange>,
+    little_endian: bool,
+) -> Result<Option<GoBuildInfo>, GoBuildInfoFailure> {
+    let endian = Endian {
+        little: little_endian,
+    };
     let mut remaining_search_bytes = MAX_HEADER_SEARCH_BYTES;
     let mut searched = std::collections::HashSet::new();
-    for (search, file_offset, file_size) in search_ranges {
-        let identity = (file_offset, file_size, search.address % 16);
+    for search in search_ranges {
+        let identity = (search.offset, search.size, search.address % 16);
         if !searched.insert(identity) {
             continue;
         }
@@ -200,29 +211,20 @@ pub fn parse_elf_go_build_info(bytes: &[u8]) -> Result<Option<GoBuildInfo>, GoBu
             .ok_or_else(|| {
                 GoBuildInfoFailure::Malformed("Go header address overflows".to_owned())
             })?;
-        verify_mapping(&mappings, &zero_fills, address, header, 32)?;
-        return parse_build_info(
-            bytes,
-            search,
-            header,
-            address,
-            &mappings,
-            &zero_fills,
-            directory.endian,
-        )
-        .map(Some);
+        verify_mapping(mappings, zero_fills, address, header, 32)?;
+        return parse_build_info(bytes, search, header, address, mappings, zero_fills, endian)
+            .map(Some);
     }
 
     Ok(None)
 }
 
 fn find_header(bytes: &[u8], search: SearchRange) -> Result<Option<usize>, GoBuildInfoFailure> {
-    let end = search
-        .offset
-        .checked_add(search.size)
-        .ok_or_else(|| GoBuildInfoFailure::Malformed("ELF search range overflows".to_owned()))?;
+    let end = search.offset.checked_add(search.size).ok_or_else(|| {
+        GoBuildInfoFailure::Malformed("Go build-info search range overflows".to_owned())
+    })?;
     let mapping = bytes.get(search.offset..end).ok_or_else(|| {
-        GoBuildInfoFailure::Malformed("ELF search range is outside the file".to_owned())
+        GoBuildInfoFailure::Malformed("Go build-info search range is outside the file".to_owned())
     })?;
     let initial = usize::try_from((16 - (search.address % 16)) % 16).unwrap_or(0);
     for (relative, candidate) in mapping.windows(MAGIC.len()).enumerate().skip(initial) {
@@ -391,10 +393,9 @@ fn inline_data_end(
     header_address: u64,
     mappings: &[FileMapping],
 ) -> Result<usize, GoBuildInfoFailure> {
-    let mut end = search
-        .offset
-        .checked_add(search.size)
-        .ok_or_else(|| GoBuildInfoFailure::Malformed("ELF search range overflows".to_owned()))?;
+    let mut end = search.offset.checked_add(search.size).ok_or_else(|| {
+        GoBuildInfoFailure::Malformed("Go build-info search range overflows".to_owned())
+    })?;
     let address = u128::from(header_address);
     for mapping in mappings {
         let Some(delta) = address.checked_sub(mapping.address) else {

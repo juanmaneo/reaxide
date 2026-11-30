@@ -60,38 +60,40 @@ struct PeDataDirectory {
 }
 
 #[derive(Debug, Clone)]
-struct PeSection {
-    name: String,
-    virtual_address: u32,
-    virtual_size: u32,
-    raw_size: u32,
+pub(super) struct PeSection {
+    pub(super) name: String,
+    pub(super) virtual_address: u32,
+    pub(super) virtual_size: u32,
+    pub(super) raw_size: u32,
+    pub(super) raw_offset: u32,
+    pub(super) characteristics: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Mapping {
-    address: u128,
-    offset: u128,
-    size: u128,
+pub(super) struct Mapping {
+    pub(super) address: u128,
+    pub(super) offset: u128,
+    pub(super) size: u128,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct ZeroFill {
-    address: u128,
-    size: u128,
+pub(super) struct ZeroFill {
+    pub(super) address: u128,
+    pub(super) size: u128,
 }
 
 #[derive(Debug)]
-struct PeImage<'a> {
-    bytes: &'a [u8],
+pub(super) struct PeImage<'a> {
+    pub(super) bytes: &'a [u8],
     machine: u16,
     bits: u8,
-    image_base: u64,
+    pub(super) image_base: u64,
     optional_offset: usize,
     dll_characteristics: u16,
     directories: Vec<PeDataDirectory>,
-    sections: Vec<PeSection>,
-    mappings: Vec<Mapping>,
-    zero_fills: Vec<ZeroFill>,
+    pub(super) sections: Vec<PeSection>,
+    pub(super) mappings: Vec<Mapping>,
+    pub(super) zero_fills: Vec<ZeroFill>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -214,7 +216,7 @@ pub fn parse_pe_hardening(
     })
 }
 
-fn read_pe_image<'a>(
+pub(super) fn read_pe_image<'a>(
     bytes: &'a [u8],
     signal: &CancellationSignal,
 ) -> Result<PeImage<'a>, PeHardeningFailure> {
@@ -308,6 +310,7 @@ fn read_pe_image<'a>(
         let virtual_address = read_u32(record, 12, "PE section header")?;
         let raw_size = read_u32(record, 16, "PE section header")?;
         let raw_offset = read_u32(record, 20, "PE section header")?;
+        let characteristics = read_u32(record, 36, "PE section header")?;
 
         if raw_size != 0 {
             let raw_range = u128::from(raw_offset) + u128::from(raw_size);
@@ -342,6 +345,8 @@ fn read_pe_image<'a>(
             virtual_address,
             virtual_size,
             raw_size,
+            raw_offset,
+            characteristics,
         });
     }
 
@@ -1125,7 +1130,7 @@ fn cfg_field_covers(bits: u8, size: u32) -> bool {
 
 #[cfg(test)]
 #[path = "../../tests/pe_hardening/fixture.rs"]
-mod fixture;
+pub(super) mod fixture;
 
 #[cfg(test)]
 mod tests {

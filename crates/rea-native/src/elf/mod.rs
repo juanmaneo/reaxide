@@ -18,6 +18,10 @@ mod notes;
 mod provider;
 mod section_names;
 
+pub(crate) use go_build_info::{
+    FileMapping as GoFileMapping, SearchRange as GoSearchRange, ZeroFill as GoZeroFill,
+    parse_go_build_info,
+};
 pub use go_build_info::{GoBuildInfoFailure, parse_elf_go_build_info};
 pub use hardening::{ElfHardeningFailure, parse_elf_hardening};
 pub use hardening_provider::BinaryHardeningProvider;
