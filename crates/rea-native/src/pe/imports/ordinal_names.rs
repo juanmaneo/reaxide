@@ -1,8 +1,7 @@
 //! Ordinal-to-name tables that pefile 2024.8.26 consults for its import hash.
 //!
-//! Derived from pefile (c) 2004-2024 Ero Carrera, MIT. The MIT notice is
-//! carried by the upstream REA tree at `licenses/pefile-2024.8.26-LICENSE.txt`
-//! and must accompany any redistribution of these tables.
+//! Derived from pefile (c) 2004-2024 Ero Carrera, MIT. The MIT notice is in
+//! `licenses/pefile-2024.8.26-LICENSE.txt` and must accompany redistribution.
 //! Ordinals missing here hash as `ord<decimal>`, matching pefile's
 //! `ordlookup.formatOrdString`. Regenerate from pefile when it changes.
 //!
