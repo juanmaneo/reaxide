@@ -1,6 +1,6 @@
 # Porting inventory
 
-`reaxide` ports [REA](https://github.com/morluto/rea) capability by capability. This file is the map: what upstream contains, where each part lands in the Cargo workspace, what is ported, and in what order the rest should follow. Rules for porting are in [AGENTS.md](AGENTS.md); maintainer decisions are in [.STATUS.md](.STATUS.md); the crate composition is in [docs/architecture.mermaid](docs/architecture.mermaid).
+`reaxide` ports [REA](https://github.com/morluto/rea) capability by capability. This inventory records what upstream contains, where each part lands in the Cargo workspace, what is ported, and what remains.
 
 Sizes are non-test / test TypeScript lines under `upstream:src` at the mirrored commit (`git rev-parse refs/heads/upstream`). Upstream also has about 21 MB of fixtures and acceptance tests under `upstream:tests/`. The whole port is a multi-session effort; do not read the table as a schedule.
 
@@ -132,7 +132,7 @@ Foreign-host code under `upstream:bridge/` stays in its host's language. Invento
 
 ## Scope decisions
 
-Recorded in [.STATUS.md](.STATUS.md). Summary of what each one changes here:
+The table records the scope decisions and their consequences:
 
 | Item                          | Decision                                                | Consequence                                                                                   |
 | ----------------------------- | ------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
