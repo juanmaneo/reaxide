@@ -56,6 +56,19 @@ pub const ELF_HARDENING_PROPERTIES: [BinaryHardeningProperty; 10] = [
     BinaryHardeningProperty::Stripped,
 ];
 
+/// Mach-O rows, in report order.
+pub const MACHO_HARDENING_PROPERTIES: [BinaryHardeningProperty; 9] = [
+    BinaryHardeningProperty::Pie,
+    BinaryHardeningProperty::AllowStackExecution,
+    BinaryHardeningProperty::NoHeapExecution,
+    BinaryHardeningProperty::RestrictSegment,
+    BinaryHardeningProperty::CodeSignaturePresent,
+    BinaryHardeningProperty::Encrypted,
+    BinaryHardeningProperty::Arm64e,
+    BinaryHardeningProperty::StackProtector,
+    BinaryHardeningProperty::HardenedRuntime,
+];
+
 /// PE rows, in report order.
 pub const PE_HARDENING_PROPERTIES: [BinaryHardeningProperty; 9] = [
     BinaryHardeningProperty::DynamicBase,
@@ -403,6 +416,20 @@ mod tests {
 
     #[test]
     fn format_names_follow_the_upstream_enum() {
+        assert_eq!(
+            MACHO_HARDENING_PROPERTIES.map(|property| { serde_json::to_value(property).unwrap() }),
+            [
+                json!("pie"),
+                json!("allow_stack_execution"),
+                json!("no_heap_execution"),
+                json!("restrict_segment"),
+                json!("code_signature_present"),
+                json!("encrypted"),
+                json!("arm64e"),
+                json!("stack_protector"),
+                json!("hardened_runtime"),
+            ]
+        );
         assert_eq!(
             serde_json::to_value(BinaryHardeningFormat::MachO).unwrap(),
             json!("mach-o")

@@ -103,6 +103,18 @@ impl BinaryArchitecture {
         }
     }
 
+    /// The architecture a Mach-O `cputype` declares, when modeled.
+    pub const fn from_macho_cpu_type(cpu_type: u32) -> Option<Self> {
+        match cpu_type {
+            7 => Some(Self::X86),
+            0x0100_0007 => Some(Self::X86_64),
+            12 => Some(Self::Arm),
+            0x0100_000c => Some(Self::Arm64),
+            0x0200_000c => Some(Self::Arm64_32),
+            _ => None,
+        }
+    }
+
     /// The architecture a direct PE COFF machine value declares, when modeled.
     pub const fn from_pe_machine(machine: u16) -> Option<Self> {
         match machine {
@@ -661,6 +673,31 @@ mod tests {
         );
         let parsed: Evidence = serde_json::from_value(value).unwrap();
         parsed.verify().unwrap();
+    }
+
+    #[test]
+    fn macho_cpu_types_map_to_modeled_architecture_families() {
+        assert_eq!(
+            BinaryArchitecture::from_macho_cpu_type(7),
+            Some(BinaryArchitecture::X86)
+        );
+        assert_eq!(
+            BinaryArchitecture::from_macho_cpu_type(0x0100_0007),
+            Some(BinaryArchitecture::X86_64)
+        );
+        assert_eq!(
+            BinaryArchitecture::from_macho_cpu_type(12),
+            Some(BinaryArchitecture::Arm)
+        );
+        assert_eq!(
+            BinaryArchitecture::from_macho_cpu_type(0x0100_000c),
+            Some(BinaryArchitecture::Arm64)
+        );
+        assert_eq!(
+            BinaryArchitecture::from_macho_cpu_type(0x0200_000c),
+            Some(BinaryArchitecture::Arm64_32)
+        );
+        assert_eq!(BinaryArchitecture::from_macho_cpu_type(0x1234), None);
     }
 
     #[test]
