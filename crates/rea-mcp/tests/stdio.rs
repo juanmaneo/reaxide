@@ -7,6 +7,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(dead_code)]
 
+#[path = "../../rea-native/tests/erlang_beam/fixture.rs"]
+mod beam_fixture;
 #[path = "../../rea-native/tests/elf_notes/fixture.rs"]
 mod fixture;
 
@@ -200,6 +202,8 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
             "inspect_elf_notes",
             "inspect_kernel_module",
             "inspect_binary_hardening",
+            "inspect_byte_entropy",
+            "inspect_erlang_beam",
             "inspect_go_binary",
         ]
     );
@@ -219,7 +223,10 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
         assert_eq!(schema["additionalProperties"], false);
         assert_eq!(schema["properties"]["path"]["minLength"], 1);
         assert_eq!(schema["properties"]["path"]["pattern"], "^[^\\x00]*$");
-        if tool["name"] != "inspect_go_binary" {
+        if !matches!(
+            tool["name"].as_str(),
+            Some("inspect_go_binary" | "inspect_byte_entropy")
+        ) {
             assert_eq!(
                 schema["properties"]["max_file_bytes"]["default"],
                 67_108_864
@@ -246,13 +253,15 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
             .get("max_entries")
             .is_none()
     );
-    assert_eq!(tools[3]["title"], "Inspect Go Binary");
+    assert_eq!(tools[3]["title"], "Inspect Byte Entropy");
+    assert_eq!(tools[4]["title"], "Inspect Erlang Beam");
+    assert_eq!(tools[5]["title"], "Inspect Go Binary");
     assert_eq!(
-        tools[3]["inputSchema"]["properties"]["architecture"]["enum"],
+        tools[5]["inputSchema"]["properties"]["architecture"]["enum"],
         json!(["x86", "x86_64", "arm", "arm64"])
     );
     assert!(
-        tools[3]["inputSchema"]["properties"]
+        tools[5]["inputSchema"]["properties"]
             .get("max_file_bytes")
             .is_none()
     );
@@ -425,4 +434,117 @@ fn tools_call_rejects_unknown_tools_and_malformed_parameters_as_invalid_params()
         rpc_error_of(&responses[0])["message"],
         "Invalid params: unknown tool: inspect_nothing"
     );
+}
+
+#[test]
+fn tools_list_advertises_byte_entropy_and_beam_members_with_their_admitted_ranges() {
+    let response = exchange_one(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+    let tools = result_of(&response)["tools"].as_array().unwrap();
+    let properties = |name: &str| {
+        tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .map(|tool| tool["inputSchema"]["properties"].clone())
+            .unwrap()
+    };
+
+    let entropy = properties("inspect_byte_entropy");
+    assert_eq!(
+        entropy["block_size"],
+        json!({
+            "type": "integer",
+            "minimum": 256,
+            "maximum": 65536,
+            "default": 4096,
+            "description": "Bytes per block within the selected window; must be a power of two",
+        })
+    );
+    assert_eq!(entropy["offset"]["default"], 0);
+    assert!(entropy["length"].get("default").is_none(), "{entropy}");
+    assert!(entropy.get("max_file_bytes").is_none(), "{entropy}");
+
+    let beam = properties("inspect_erlang_beam");
+    assert_eq!(beam["max_file_bytes"]["minimum"], 16);
+    assert_eq!(beam["max_chunks"]["maximum"], 256);
+    assert_eq!(beam["max_chunks"]["default"], 64);
+    assert_eq!(beam["max_atoms"]["maximum"], 65_536);
+    assert_eq!(beam["max_atoms"]["default"], 4096);
+}
+
+#[test]
+fn tools_call_profiles_byte_entropy_and_returns_artifact_bound_evidence() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("blob");
+    let bytes: Vec<u8> = (0..=255u8).cycle().take(1024).collect();
+    std::fs::write(&path, bytes).unwrap();
+
+    let response = exchange_one(call(
+        11,
+        "inspect_byte_entropy",
+        json!({"path": path.to_str().unwrap(), "block_size": 256}),
+    ));
+
+    let result = result_of(&response);
+    assert!(result.get("isError").is_none(), "{result}");
+    let structured = &result["structuredContent"];
+    assert_eq!(structured["operation"], "inspect_byte_entropy");
+    assert_eq!(structured["normalized_result"]["block_size"], 256);
+    assert_eq!(
+        structured["normalized_result"]["blocks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    let evidence: Evidence = serde_json::from_value(structured.clone()).unwrap();
+    evidence.verify().unwrap();
+}
+
+#[test]
+fn tools_call_refuses_summary_detail_until_retention_is_ported() {
+    let (_dir, path) = write_fixture("program");
+    let entropy = exchange_one(call(
+        12,
+        "inspect_byte_entropy",
+        json!({"path": path.to_str().unwrap(), "detail": "summary"}),
+    ));
+    let beam = exchange_one(call(
+        13,
+        "inspect_erlang_beam",
+        json!({"path": path.to_str().unwrap(), "detail": "summary"}),
+    ));
+
+    for (response, operation) in [
+        (&entropy, "inspect_byte_entropy"),
+        (&beam, "inspect_erlang_beam"),
+    ] {
+        let result = result_of(response);
+        assert_eq!(result["isError"], true, "{result}");
+        let error = &result["structuredContent"]["error"];
+        assert_eq!(error["code"], "invalid_request");
+        assert_eq!(error["details"]["operation"], operation);
+        assert_eq!(error["details"]["issues"][0]["path"], json!(["detail"]));
+    }
+}
+
+#[test]
+fn tools_call_decodes_an_erlang_beam_module_inline() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("app.beam");
+    std::fs::write(&path, beam_fixture::erlang_beam_fixture("mcp_mod")).unwrap();
+
+    let response = exchange_one(call(
+        14,
+        "inspect_erlang_beam",
+        json!({"path": path.to_str().unwrap()}),
+    ));
+
+    let result = result_of(&response);
+    assert!(result.get("isError").is_none(), "{result}");
+    let structured = &result["structuredContent"];
+    assert_eq!(structured["operation"], "inspect_erlang_beam");
+    assert_eq!(structured["normalized_result"]["module"], "mcp_mod");
+    assert_eq!(structured["normalized_result"]["atom_encoding"], "utf8");
+    let evidence: Evidence = serde_json::from_value(structured.clone()).unwrap();
+    evidence.verify().unwrap();
 }

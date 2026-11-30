@@ -1,21 +1,33 @@
 //! The tool catalog and the shared Evidence workflows behind each tool.
 //!
 //! Upstream reference: `upstream:src/contracts/native/binaryDiagnosticsToolContracts.ts`
-//! for descriptions and input members, `upstream:src/contracts/toolEffects.ts`
-//! for annotations and the target-content marker, and
-//! `upstream:src/server/ToolResultDelivery.ts` for result shapes.
+//! and `upstream:src/contracts/erlang/beamToolContracts.ts` for descriptions and
+//! input members, `upstream:src/contracts/toolEffects.ts` for annotations and the
+//! target-content marker, and `upstream:src/server/ToolResultDelivery.ts` for
+//! result shapes.
 
 use rea_application::binary_diagnostics::{
-    elf_notes::ElfNotesService, hardening::BinaryHardeningService,
-    kernel_module::KernelModuleService,
+    byte_entropy::ByteEntropyService, elf_notes::ElfNotesService,
+    hardening::BinaryHardeningService, kernel_module::KernelModuleService,
 };
+use rea_application::erlang::beam::BeamService;
 use rea_application::go::binary::GoBinaryService;
 use rea_domain::cancellation::CancellationSignal;
+use rea_domain::erlang::beam::{
+    DEFAULT_INSPECT_ERLANG_BEAM_ATOMS, DEFAULT_INSPECT_ERLANG_BEAM_CHUNKS,
+    DEFAULT_INSPECT_ERLANG_BEAM_FILE_BYTES, MAX_INSPECT_ERLANG_BEAM_ATOMS,
+    MAX_INSPECT_ERLANG_BEAM_CHUNKS, MAX_INSPECT_ERLANG_BEAM_FILE_BYTES,
+    MIN_INSPECT_ERLANG_BEAM_ATOMS, MIN_INSPECT_ERLANG_BEAM_CHUNKS,
+    MIN_INSPECT_ERLANG_BEAM_FILE_BYTES,
+};
 use rea_domain::error::{AnalysisError, CallerLifetime};
 use rea_domain::evidence::Evidence;
-use rea_domain::json::{JsonLayout, to_json_string};
+use rea_domain::json::{JsonLayout, MAX_SAFE_INTEGER, to_json_string};
 use rea_domain::native::binary_hardening::{
     DEFAULT_INSPECT_BINARY_HARDENING_FILE_BYTES, MAX_INSPECT_BINARY_HARDENING_FILE_BYTES,
+};
+use rea_domain::native::byte_entropy::{
+    DEFAULT_BYTE_ENTROPY_BLOCK_SIZE, MAX_BYTE_ENTROPY_BLOCK_SIZE, MIN_BYTE_ENTROPY_BLOCK_SIZE,
 };
 use rea_domain::native::elf_notes::{
     DEFAULT_INSPECT_ELF_NOTE_ENTRIES, DEFAULT_INSPECT_ELF_NOTE_FILE_BYTES,
@@ -26,16 +38,19 @@ use rea_domain::native::kernel_module::{
     MAX_INSPECT_KERNEL_MODULE_ENTRIES, MAX_INSPECT_KERNEL_MODULE_FILE_BYTES,
 };
 use rea_native::GoBinaryProvider;
+use rea_native::byte_entropy::ByteEntropyProvider;
 use rea_native::elf::{BinaryHardeningProvider, ElfNotesProvider, KernelModuleProvider};
+use rea_native::erlang::BeamProvider;
 use serde_json::{Value, json};
 
 use crate::protocol::RpcError;
 
 /// An advertised integer member and the range its workflow admits.
-struct Budget {
+struct IntegerMember {
     minimum: u64,
     maximum: u64,
-    default: u64,
+    /// `None` for a member the caller may omit without a default value.
+    default: Option<u64>,
     description: &'static str,
 }
 
@@ -44,31 +59,39 @@ struct Tool {
     name: &'static str,
     description: &'static str,
     path_description: &'static str,
-    file_bytes: Option<Budget>,
-    entries: Option<Budget>,
+    /// Integer members in catalog order, keyed by their JSON name.
+    integers: &'static [(&'static str, IntegerMember)],
     architecture: bool,
     run: fn(Option<&Value>, &CancellationSignal) -> Result<Evidence, AnalysisError>,
 }
 
 const FILE_BYTES_DESCRIPTION: &str = "Maximum stable artifact bytes to read (default 64 MiB)";
 
-const TOOLS: [Tool; 4] = [
+const TOOLS: [Tool; 6] = [
     Tool {
         name: "inspect_elf_notes",
         description: "Inspect one explicit local ELF32/ELF64 image's PT_NOTE program headers and SHT_NOTE sections without executing it or opening a disassembler. Returns note-table file ranges, owners, types, descriptor SHA-256 and hex previews, plus GNU build-id, ABI-tag and gold-version fields and Linux CORE process, mapping, signal, and auxv notes when those descriptors match. A missing table is observed absence of those declarations, not proof the image never carried notes in another container. Reads a stable regular file; malformed ELF headers, truncated notes and exhausted budgets return no partial success. Portable on supported Node hosts; no debug package or catalog is required.",
         path_description: "Absolute filesystem path to an ELF image",
-        file_bytes: Some(Budget {
-            minimum: 64,
-            maximum: MAX_INSPECT_ELF_NOTE_FILE_BYTES,
-            default: DEFAULT_INSPECT_ELF_NOTE_FILE_BYTES,
-            description: FILE_BYTES_DESCRIPTION,
-        }),
-        entries: Some(Budget {
-            minimum: 1,
-            maximum: MAX_INSPECT_ELF_NOTE_ENTRIES,
-            default: DEFAULT_INSPECT_ELF_NOTE_ENTRIES,
-            description: "Maximum note entries to examine across every table; exceeding the budget fails without partial success",
-        }),
+        integers: &[
+            (
+                "max_file_bytes",
+                IntegerMember {
+                    minimum: 64,
+                    maximum: MAX_INSPECT_ELF_NOTE_FILE_BYTES,
+                    default: Some(DEFAULT_INSPECT_ELF_NOTE_FILE_BYTES),
+                    description: FILE_BYTES_DESCRIPTION,
+                },
+            ),
+            (
+                "max_entries",
+                IntegerMember {
+                    minimum: 1,
+                    maximum: MAX_INSPECT_ELF_NOTE_ENTRIES,
+                    default: Some(DEFAULT_INSPECT_ELF_NOTE_ENTRIES),
+                    description: "Maximum note entries to examine across every table; exceeding the budget fails without partial success",
+                },
+            ),
+        ],
         architecture: false,
         run: run_elf_notes,
     },
@@ -76,18 +99,26 @@ const TOOLS: [Tool; 4] = [
         name: "inspect_kernel_module",
         description: "Inspect one explicit local ELF32/ELF64 ET_REL Linux kernel module without executing it or opening a disassembler. Returns ordered .modinfo key/value entries (duplicates preserved), __versions symbol CRCs, presence of .gnu.linkonce.this_module and __ksymtab sections, observed .init.text and .exit.text sizes, and an appended module signature trailer with its module_signature fields plus a PKCS#7 byte range and SHA-256. Does not execute the module, decode struct module, or validate certificates. A missing section is observed absence when section names are known, not proof the module never carried that metadata. Other ELF types are not applicable. gzip, xz, and zstd containers are unsupported and name external_decompression as the next probe; neither this tool nor extract_artifact decodes those codecs, so decompress with an external utility and inspect the result. Reads a stable regular file; malformed ELF headers and exhausted entry budgets return no partial success. Portable on supported Node hosts.",
         path_description: "Absolute filesystem path to an ELF kernel module or a compressed .ko container",
-        file_bytes: Some(Budget {
-            minimum: 64,
-            maximum: MAX_INSPECT_KERNEL_MODULE_FILE_BYTES,
-            default: DEFAULT_INSPECT_KERNEL_MODULE_FILE_BYTES,
-            description: FILE_BYTES_DESCRIPTION,
-        }),
-        entries: Some(Budget {
-            minimum: 1,
-            maximum: MAX_INSPECT_KERNEL_MODULE_ENTRIES,
-            default: DEFAULT_INSPECT_KERNEL_MODULE_ENTRIES,
-            description: "Maximum .modinfo and __versions entries plus file-backed __ksymtab* sections to examine; exceeding the budget fails without partial success",
-        }),
+        integers: &[
+            (
+                "max_file_bytes",
+                IntegerMember {
+                    minimum: 64,
+                    maximum: MAX_INSPECT_KERNEL_MODULE_FILE_BYTES,
+                    default: Some(DEFAULT_INSPECT_KERNEL_MODULE_FILE_BYTES),
+                    description: FILE_BYTES_DESCRIPTION,
+                },
+            ),
+            (
+                "max_entries",
+                IntegerMember {
+                    minimum: 1,
+                    maximum: MAX_INSPECT_KERNEL_MODULE_ENTRIES,
+                    default: Some(DEFAULT_INSPECT_KERNEL_MODULE_ENTRIES),
+                    description: "Maximum .modinfo and __versions entries plus file-backed __ksymtab* sections to examine; exceeding the budget fails without partial success",
+                },
+            ),
+        ],
         architecture: false,
         run: run_kernel_module,
     },
@@ -95,22 +126,95 @@ const TOOLS: [Tool; 4] = [
         name: "inspect_binary_hardening",
         description: "Inspect one explicit local ELF32/ELF64 or PE32/PE32+ image without executing it or opening a disassembler. ELF results include ordered PIE, NX, RELRO, stack-protector, FORTIFY_SOURCE, CET, AArch64 BTI/PAC, RPATH, RUNPATH and section-table observations; PE results include DllCharacteristics, GuardFlags, certificate-directory and debug-directory observations. Rows include byte ranges and artifact SHA-256 Evidence. A missing import is not proof that protection is absent, and an undefined import does not establish complete coverage. Reads a stable regular file; malformed structures and exhausted structural limits return no partial success. Mach-O hardening is not yet ported.",
         path_description: "Absolute filesystem path to an ELF or PE image",
-        file_bytes: Some(Budget {
-            minimum: 64,
-            maximum: MAX_INSPECT_BINARY_HARDENING_FILE_BYTES,
-            default: DEFAULT_INSPECT_BINARY_HARDENING_FILE_BYTES,
-            description: FILE_BYTES_DESCRIPTION,
-        }),
-        entries: None,
+        integers: &[(
+            "max_file_bytes",
+            IntegerMember {
+                minimum: 64,
+                maximum: MAX_INSPECT_BINARY_HARDENING_FILE_BYTES,
+                default: Some(DEFAULT_INSPECT_BINARY_HARDENING_FILE_BYTES),
+                description: FILE_BYTES_DESCRIPTION,
+            },
+        )],
         architecture: false,
         run: run_binary_hardening,
+    },
+    Tool {
+        name: "inspect_byte_entropy",
+        description: "Inspect Shannon byte entropy for one explicit local file offline, without execution, extraction or external tools. Returns file-wide SHA-256 and entropy, fixed-block entropy for an optional offset/length window, and adjacent high (>=7.2) and low (<=1.0) runs with exact file offsets. Block size is a power of two from 256 to 65536 (default 4096). Output has one row per selected block, so use a shorter length or a larger block_size; the selected window is limited to 32,768 blocks. Entropy cannot distinguish compression from encryption. The entire file is read even for a window. Summary detail is not available yet.",
+        path_description: "Absolute filesystem path to the file",
+        integers: &[
+            (
+                "block_size",
+                IntegerMember {
+                    minimum: MIN_BYTE_ENTROPY_BLOCK_SIZE,
+                    maximum: MAX_BYTE_ENTROPY_BLOCK_SIZE,
+                    default: Some(DEFAULT_BYTE_ENTROPY_BLOCK_SIZE),
+                    description: "Bytes per block within the selected window; must be a power of two",
+                },
+            ),
+            (
+                "offset",
+                IntegerMember {
+                    minimum: 0,
+                    maximum: MAX_SAFE_INTEGER,
+                    default: Some(0),
+                    description: "First byte of the selected window",
+                },
+            ),
+            (
+                "length",
+                IntegerMember {
+                    minimum: 0,
+                    maximum: MAX_SAFE_INTEGER,
+                    default: None,
+                    description: "Bytes in the selected window; omit to read through the end of the file",
+                },
+            ),
+        ],
+        architecture: false,
+        run: run_byte_entropy,
+    },
+    Tool {
+        name: "inspect_erlang_beam",
+        description: "Inspect one explicit local Erlang BEAM IFF container without executing bytecode or installing Erlang. Returns form/chunk byte ranges and payload SHA-256, atoms, export/import/lambda tables with resolved atom names, and the Code header. Output is complete; summary detail and view selection are not available yet. Reads a stable regular file; malformed or truncated input and exhausted parser budgets return no partial success. No BEAM emulator is required.",
+        path_description: "Absolute filesystem path to a BEAM file",
+        integers: &[
+            (
+                "max_file_bytes",
+                IntegerMember {
+                    minimum: MIN_INSPECT_ERLANG_BEAM_FILE_BYTES,
+                    maximum: MAX_INSPECT_ERLANG_BEAM_FILE_BYTES,
+                    default: Some(DEFAULT_INSPECT_ERLANG_BEAM_FILE_BYTES),
+                    description: FILE_BYTES_DESCRIPTION,
+                },
+            ),
+            (
+                "max_chunks",
+                IntegerMember {
+                    minimum: MIN_INSPECT_ERLANG_BEAM_CHUNKS,
+                    maximum: MAX_INSPECT_ERLANG_BEAM_CHUNKS,
+                    default: Some(DEFAULT_INSPECT_ERLANG_BEAM_CHUNKS),
+                    description: "Maximum IFF chunks to examine; exceeding the budget fails without partial success",
+                },
+            ),
+            (
+                "max_atoms",
+                IntegerMember {
+                    minimum: MIN_INSPECT_ERLANG_BEAM_ATOMS,
+                    maximum: MAX_INSPECT_ERLANG_BEAM_ATOMS,
+                    default: Some(DEFAULT_INSPECT_ERLANG_BEAM_ATOMS),
+                    description: "Maximum atom-table entries to decode; exceeding the budget fails without partial success",
+                },
+            ),
+        ],
+        architecture: false,
+        run: run_erlang_beam,
     },
     Tool {
         name: "inspect_go_binary",
         description: "Inspect embedded Go compiler, module and build settings in one explicit local ELF, PE, thin Mach-O or caller-selected universal Mach-O slice. Reads stable bytes without installing Go, opening a disassembler, executing the target, writing temporary files or accessing the network. Preserves the original artifact identity and file-relative build-info ranges; absent metadata does not establish that the image is not Go.",
         path_description: "Absolute filesystem path to a Go executable or library",
-        file_bytes: None,
-        entries: None,
+        integers: &[],
         architecture: true,
         run: run_go_binary,
     },
@@ -135,6 +239,20 @@ fn run_binary_hardening(
     signal: &CancellationSignal,
 ) -> Result<Evidence, AnalysisError> {
     BinaryHardeningService::new(BinaryHardeningProvider).inspect(arguments, signal)
+}
+
+fn run_byte_entropy(
+    arguments: Option<&Value>,
+    signal: &CancellationSignal,
+) -> Result<Evidence, AnalysisError> {
+    ByteEntropyService::new(ByteEntropyProvider).inspect(arguments, signal)
+}
+
+fn run_erlang_beam(
+    arguments: Option<&Value>,
+    signal: &CancellationSignal,
+) -> Result<Evidence, AnalysisError> {
+    BeamService::new(BeamProvider).inspect(arguments, signal)
 }
 
 fn run_go_binary(
@@ -217,8 +335,8 @@ fn input_schema(tool: &Tool) -> Value {
             "description": tool.path_description,
         }),
     );
-    if let Some(file_bytes) = &tool.file_bytes {
-        properties.insert("max_file_bytes".into(), budget_schema(file_bytes));
+    for (name, member) in tool.integers {
+        properties.insert((*name).into(), integer_schema(member));
     }
     if tool.architecture {
         properties.insert(
@@ -230,9 +348,6 @@ fn input_schema(tool: &Tool) -> Value {
             }),
         );
     }
-    if let Some(entries) = &tool.entries {
-        properties.insert("max_entries".into(), budget_schema(entries));
-    }
     json!({
         "type": "object",
         "properties": properties,
@@ -241,14 +356,17 @@ fn input_schema(tool: &Tool) -> Value {
     })
 }
 
-fn budget_schema(budget: &Budget) -> Value {
-    json!({
+fn integer_schema(member: &IntegerMember) -> Value {
+    let mut schema = json!({
         "type": "integer",
-        "minimum": budget.minimum,
-        "maximum": budget.maximum,
-        "default": budget.default,
-        "description": budget.description,
-    })
+        "minimum": member.minimum,
+        "maximum": member.maximum,
+        "description": member.description,
+    });
+    if let Some(default) = member.default {
+        schema["default"] = json!(default);
+    }
+    schema
 }
 
 /// Derived from the effects of Evidence tools: they record session state, do not
