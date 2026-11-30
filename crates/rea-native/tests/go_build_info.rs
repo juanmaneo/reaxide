@@ -1,10 +1,11 @@
-//! Behavioral tests for sectionless Go inline build-info in ELF mappings.
+//! Behavioral tests for named and sectionless Go build-info in ELF mappings.
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use rea_domain::go::GoBuildInfoEncoding;
 use rea_native::elf::{GoBuildInfoFailure, parse_elf_go_build_info};
 
 const HEADER_OFFSET: usize = 1024;
+const SECTION_HEADERS_OFFSET: usize = 4096;
 const BASE_ADDRESS: u64 = 0x10000;
 const MODULE_START: &[u8; 16] = &[
     0x30, 0x77, 0xaf, 0x0c, 0x92, 0x74, 0x08, 0x02, 0x41, 0xe1, 0xc1, 0x07, 0xe6, 0xd6, 0x18, 0xe6,
@@ -277,17 +278,19 @@ fn rejects_ambiguous_file_aliases_and_zero_fill_overlaps() {
     ));
 }
 
-#[test]
-fn reports_named_build_info_sections_as_unsupported() {
+fn named_build_info_elf(named_offset: usize) -> Vec<u8> {
     let mut bytes = sectionless_elf(HEADER_OFFSET);
+    if named_offset != HEADER_OFFSET {
+        write_inline_build_info(&mut bytes, named_offset);
+    }
     let section_headers = bytes.len();
-    bytes.resize(section_headers + 3 * 64 + 15, 0);
+    bytes.resize(section_headers + 4 * 64 + 15, 0);
     put64(&mut bytes, 40, section_headers as u64);
     put16(&mut bytes, 58, 64);
     put16(&mut bytes, 60, 3);
     put16(&mut bytes, 62, 1);
 
-    let string_table = section_headers + 3 * 64;
+    let string_table = section_headers + 4 * 64;
     put32(&mut bytes, section_headers + 64 + 4, 3);
     put64(&mut bytes, section_headers + 64 + 24, string_table as u64);
     put64(&mut bytes, section_headers + 64 + 32, 15);
@@ -299,16 +302,71 @@ fn reports_named_build_info_sections_as_unsupported() {
     put64(
         &mut bytes,
         build_info + 16,
-        BASE_ADDRESS + HEADER_OFFSET as u64,
+        BASE_ADDRESS + named_offset as u64,
     );
-    put64(&mut bytes, build_info + 24, HEADER_OFFSET as u64);
+    put64(&mut bytes, build_info + 24, named_offset as u64);
     put64(&mut bytes, build_info + 32, 128);
     put64(&mut bytes, build_info + 48, 16);
     bytes[string_table..string_table + 15].copy_from_slice(b"\0.go.buildinfo\0");
+    bytes
+}
 
+#[test]
+fn reads_named_build_info_sections_and_prefers_them_to_load_fallbacks() {
+    let bytes = named_build_info_elf(1536);
+    let info = parse_elf_go_build_info(&bytes).unwrap().unwrap();
+
+    assert_eq!(info.header_offset, 1536);
+    assert_eq!(info.go_version.as_deref(), Some("go1.26.0"));
+    assert_eq!(info.module.path.as_deref(), Some("example.com/demo"));
+}
+
+#[test]
+fn validates_named_build_info_section_contracts() {
+    let mut wrong_type = named_build_info_elf(HEADER_OFFSET);
+    let build_info = SECTION_HEADERS_OFFSET + 2 * 64;
+    put32(&mut wrong_type, build_info + 4, 8);
+    assert!(matches!(
+        parse_elf_go_build_info(&wrong_type),
+        Err(GoBuildInfoFailure::Malformed(message)) if message.contains("not file-backed")
+    ));
+
+    let mut compressed = named_build_info_elf(HEADER_OFFSET);
+    put64(&mut compressed, build_info + 8, 0x800);
+    assert!(matches!(
+        parse_elf_go_build_info(&compressed),
+        Err(GoBuildInfoFailure::Unsupported(message)) if message.contains("Compressed ELF")
+    ));
+
+    let mut empty = named_build_info_elf(HEADER_OFFSET);
+    put64(&mut empty, build_info + 32, 0);
+    assert!(parse_elf_go_build_info(&empty).unwrap().is_none());
+
+    let mut mismapped = named_build_info_elf(HEADER_OFFSET);
+    put64(
+        &mut mismapped,
+        build_info + 16,
+        BASE_ADDRESS + HEADER_OFFSET as u64 + 1,
+    );
+    assert!(matches!(
+        parse_elf_go_build_info(&mismapped),
+        Err(GoBuildInfoFailure::Malformed(message)) if message.contains("disagrees with its load mapping")
+    ));
+}
+
+#[test]
+fn rejects_ambiguous_named_build_info_sections() {
+    let mut bytes = named_build_info_elf(HEADER_OFFSET);
+    let section_headers = SECTION_HEADERS_OFFSET;
+    let duplicate = section_headers + 3 * 64;
+    bytes.copy_within(
+        section_headers + 2 * 64..section_headers + 3 * 64,
+        duplicate,
+    );
+    put16(&mut bytes, 60, 4);
     assert!(matches!(
         parse_elf_go_build_info(&bytes),
-        Err(GoBuildInfoFailure::Unsupported(message)) if message.contains("named ELF")
+        Err(GoBuildInfoFailure::Malformed(message)) if message.contains("ambiguous build-info")
     ));
 }
 

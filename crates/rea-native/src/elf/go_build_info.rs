@@ -1,4 +1,4 @@
-//! Go inline build-info discovery in ELF writable data mappings.
+//! Go build-info discovery in ELF named sections and writable data mappings.
 //!
 //! Upstream references: `upstream:src/go/GoBuildInfoSearch.ts` and
 //! `upstream:src/go/GoBinaryImage.ts`.
@@ -14,6 +14,8 @@ use super::image::{ElfImageFailure, PT_LOAD, admit_load_sizes, file_range, read_
 
 const PF_X: u32 = 1;
 const PF_W: u32 = 2;
+const SHT_PROGBITS: u32 = 1;
+const SHF_COMPRESSED: u64 = 0x800;
 const INLINE_FLAG: u8 = 2;
 const MAGIC: &[u8; 14] = b"\xff Go buildinf:";
 const MODULE_START: &[u8; 16] = &[
@@ -74,26 +76,13 @@ struct InlineExtent {
     next: usize,
 }
 
-/// Read sectionless Go inline build-info from writable, non-executable ELF loads.
+/// Read Go build-info from a validated named section or writable, non-executable ELF load.
 ///
-/// This slice intentionally supports only Go's inline string encoding. A valid
-/// pointer-encoded header returns [`GoBuildInfoFailure::Unsupported`]. No code
-/// is loaded or executed. `Ok(None)` means no aligned Go marker was observed in
-/// the admitted writable data mappings; it is not a verdict that the image is
-/// not Go software.
+/// No code is loaded or executed. `Ok(None)` means no aligned Go marker was
+/// observed in the selected range; it is not a verdict that the image is not Go
+/// software.
 pub fn parse_elf_go_build_info(bytes: &[u8]) -> Result<Option<GoBuildInfo>, GoBuildInfoFailure> {
     let directory = read_elf_directory(bytes)?;
-    if directory.sections.iter().any(|section| {
-        section
-            .name
-            .as_ref()
-            .and_then(|name| directory.names.get(name.clone()))
-            == Some(b".go.buildinfo")
-    }) {
-        return Err(GoBuildInfoFailure::Unsupported(
-            "named ELF Go build-info sections are not yet supported".to_owned(),
-        ));
-    }
 
     let mut mappings = Vec::new();
     let mut zero_fills = Vec::new();
@@ -134,6 +123,56 @@ pub fn parse_elf_go_build_info(bytes: &[u8]) -> Result<Option<GoBuildInfo>, GoBu
                 size: segment.memory_size - segment.file_size,
             });
         }
+    }
+
+    let mut named_section = None;
+    for section in &directory.sections {
+        if section
+            .name
+            .as_ref()
+            .and_then(|name| directory.names.get(name.clone()))
+            != Some(b".go.buildinfo")
+        {
+            continue;
+        }
+        if named_section.is_some() {
+            return Err(GoBuildInfoFailure::Malformed(
+                "ELF contains ambiguous build-info sections".to_owned(),
+            ));
+        }
+        named_section = Some(section);
+    }
+    if let Some(section) = named_section {
+        let header = section.header;
+        if header.section_type != SHT_PROGBITS {
+            return Err(GoBuildInfoFailure::Malformed(
+                "ELF build-info section is not file-backed data".to_owned(),
+            ));
+        }
+        if header.flags & SHF_COMPRESSED != 0 {
+            return Err(GoBuildInfoFailure::Unsupported(
+                "Compressed ELF build-info sections are unsupported".to_owned(),
+            ));
+        }
+        let file_range = file_range(bytes.len(), header.offset, header.size).ok_or_else(|| {
+            GoBuildInfoFailure::Malformed("ELF build-info section is outside the file".to_owned())
+        })?;
+        let offset = mapped_file_offset(&mappings, &zero_fills, header.address, file_range.len())?;
+        if offset != file_range.start {
+            return Err(GoBuildInfoFailure::Malformed(
+                "ELF build-info section disagrees with its load mapping".to_owned(),
+            ));
+        }
+        search_ranges.clear();
+        search_ranges.push((
+            SearchRange {
+                address: header.address,
+                offset: file_range.start,
+                size: file_range.len(),
+            },
+            header.offset,
+            header.size,
+        ));
     }
 
     let mut remaining_search_bytes = MAX_HEADER_SEARCH_BYTES;
@@ -525,6 +564,35 @@ fn mapped_file_offset(
 ) -> Result<usize, GoBuildInfoFailure> {
     let start = u128::from(address);
     let end = start + size as u128;
+    if size == 0 {
+        let mut origin = None;
+        for mapping in mappings {
+            let mapping_end = mapping.address + u128::from(mapping.size);
+            if start < mapping.address || start > mapping_end {
+                continue;
+            }
+            let candidate = u128::from(mapping.offset) + start - mapping.address;
+            if origin.is_some_and(|found| found != candidate) {
+                return Err(GoBuildInfoFailure::Malformed(
+                    "Virtual span has ambiguous or noncontiguous file mappings".to_owned(),
+                ));
+            }
+            origin = Some(candidate);
+        }
+        return origin
+            .ok_or_else(|| {
+                GoBuildInfoFailure::Malformed(
+                    "Virtual address or string range is not file mapped".to_owned(),
+                )
+            })
+            .and_then(|offset| {
+                usize::try_from(offset).map_err(|_| {
+                    GoBuildInfoFailure::Malformed(
+                        "Mapped file offset is outside the file".to_owned(),
+                    )
+                })
+            });
+    }
     let mut origin = None;
     let mut spans = Vec::new();
     for mapping in mappings {
