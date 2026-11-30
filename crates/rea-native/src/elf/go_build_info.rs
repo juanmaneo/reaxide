@@ -9,6 +9,7 @@ use rea_domain::go::{
 };
 use thiserror::Error;
 
+use super::header::Endian;
 use super::image::{ElfImageFailure, PT_LOAD, admit_load_sizes, file_range, read_elf_directory};
 
 const PF_X: u32 = 1;
@@ -161,8 +162,16 @@ pub fn parse_elf_go_build_info(bytes: &[u8]) -> Result<Option<GoBuildInfo>, GoBu
                 GoBuildInfoFailure::Malformed("Go header address overflows".to_owned())
             })?;
         verify_mapping(&mappings, &zero_fills, address, header, 32)?;
-        return parse_inline_build_info(bytes, search, header, address, &mappings, &zero_fills)
-            .map(Some);
+        return parse_build_info(
+            bytes,
+            search,
+            header,
+            address,
+            &mappings,
+            &zero_fills,
+            directory.endian,
+        )
+        .map(Some);
     }
 
     Ok(None)
@@ -203,13 +212,14 @@ fn find_header(bytes: &[u8], search: SearchRange) -> Result<Option<usize>, GoBui
     Ok(None)
 }
 
-fn parse_inline_build_info(
+fn parse_build_info(
     bytes: &[u8],
     search: SearchRange,
     header: usize,
     header_address: u64,
     mappings: &[FileMapping],
     zero_fills: &[ZeroFill],
+    endian: Endian,
 ) -> Result<GoBuildInfo, GoBuildInfoFailure> {
     let header_end = header
         .checked_add(32)
@@ -228,19 +238,54 @@ fn parse_inline_build_info(
             "Go build-info flags contain an unsupported format bit".to_owned(),
         ));
     }
-    if flags & INLINE_FLAG == 0 {
-        return Err(GoBuildInfoFailure::Unsupported(
-            "Go pointer-encoded build-info is not yet supported".to_owned(),
-        ));
-    }
 
-    let search_end = inline_data_end(search, header, header_address, mappings)?;
-    let version_extent = read_inline_extent(bytes, header_end, search_end)?;
-    let module_extent = read_inline_extent(bytes, version_extent.next, search_end)?;
-    let mapped_size = module_extent.next.checked_sub(header).ok_or_else(|| {
-        GoBuildInfoFailure::Malformed("Go build-info extent precedes its header".to_owned())
-    })?;
-    verify_mapping(mappings, zero_fills, header_address, header, mapped_size)?;
+    let (encoding, version_extent, module_extent) = if flags & INLINE_FLAG != 0 {
+        let search_end = inline_data_end(search, header, header_address, mappings)?;
+        let version = read_inline_extent(bytes, header_end, search_end)?;
+        let module = read_inline_extent(bytes, version.next, search_end)?;
+        let mapped_size = module.next.checked_sub(header).ok_or_else(|| {
+            GoBuildInfoFailure::Malformed("Go build-info extent precedes its header".to_owned())
+        })?;
+        verify_mapping(mappings, zero_fills, header_address, header, mapped_size)?;
+        (GoBuildInfoEncoding::Inline, version, module)
+    } else {
+        let pointer_size = usize::from(header_bytes[14]);
+        if pointer_size != 4 && pointer_size != 8 {
+            return Err(GoBuildInfoFailure::Malformed(
+                "Go build-info pointer width must be 4 or 8".to_owned(),
+            ));
+        }
+        if (flags & 1 != 0) != !endian.little {
+            return Err(GoBuildInfoFailure::Malformed(
+                "Go build-info byte order disagrees with the image".to_owned(),
+            ));
+        }
+        let version_pointer = read_pointer_word(header_bytes, 16, pointer_size, endian)?;
+        let module_field = header.checked_add(16 + pointer_size).ok_or_else(|| {
+            GoBuildInfoFailure::Malformed("Go module pointer overflows".to_owned())
+        })?;
+        let module_pointer =
+            read_pointer_word(header_bytes, 16 + pointer_size, pointer_size, endian)?;
+        let version = read_pointer_extent(
+            bytes,
+            mappings,
+            zero_fills,
+            version_pointer,
+            pointer_size,
+            endian,
+        )?;
+        let module = read_optional_pointer_extent(
+            bytes,
+            mappings,
+            zero_fills,
+            module_pointer,
+            pointer_size,
+            module_field,
+            endian,
+        )?;
+        (GoBuildInfoEncoding::Pointer, version, module)
+    };
+
     if version_extent.location.bytes == 0 {
         return Err(GoBuildInfoFailure::Malformed(
             "Go build-info compiler version is empty".to_owned(),
@@ -257,11 +302,21 @@ fn parse_inline_build_info(
         ));
     }
 
+    let version_end = version_extent
+        .location
+        .offset
+        .checked_add(version_extent.location.bytes)
+        .ok_or_else(|| GoBuildInfoFailure::Malformed("Go version range overflows".to_owned()))?;
+    let module_end = module_extent
+        .location
+        .offset
+        .checked_add(module_extent.location.bytes)
+        .ok_or_else(|| GoBuildInfoFailure::Malformed("Go module range overflows".to_owned()))?;
     let version_bytes = bytes
-        .get(version_extent.location.offset..version_extent.next)
+        .get(version_extent.location.offset..version_end)
         .ok_or_else(|| GoBuildInfoFailure::Malformed("Go version range is truncated".to_owned()))?;
     let module_bytes = bytes
-        .get(module_extent.location.offset..module_extent.next)
+        .get(module_extent.location.offset..module_end)
         .ok_or_else(|| GoBuildInfoFailure::Malformed("Go module range is truncated".to_owned()))?;
     let module_body = if module_bytes.is_empty() {
         module_bytes
@@ -280,7 +335,7 @@ fn parse_inline_build_info(
 
     Ok(GoBuildInfo {
         header_offset: header,
-        encoding: GoBuildInfoEncoding::Inline,
+        encoding,
         go_version: std::str::from_utf8(version_bytes).ok().map(str::to_owned),
         go_version_bytes_base64: encode_go_bytes_base64(version_bytes),
         module_text: std::str::from_utf8(module_body).ok().map(str::to_owned),
@@ -320,6 +375,130 @@ fn inline_data_end(
         }
     }
     Ok(end)
+}
+
+fn read_pointer_word(
+    bytes: &[u8],
+    offset: usize,
+    width: usize,
+    endian: Endian,
+) -> Result<u64, GoBuildInfoFailure> {
+    let value = match width {
+        4 => endian.u32(bytes, offset).map(u64::from),
+        8 => endian.u64(bytes, offset),
+        _ => None,
+    };
+    value.ok_or_else(|| {
+        GoBuildInfoFailure::Malformed("Go pointer word is truncated or invalid".to_owned())
+    })
+}
+
+fn read_pointer_extent(
+    bytes: &[u8],
+    mappings: &[FileMapping],
+    zero_fills: &[ZeroFill],
+    descriptor_address: u64,
+    pointer_size: usize,
+    endian: Endian,
+) -> Result<InlineExtent, GoBuildInfoFailure> {
+    let descriptor_size = pointer_size.checked_mul(2).ok_or_else(|| {
+        GoBuildInfoFailure::Malformed("Go string descriptor size overflows".to_owned())
+    })?;
+    let descriptor_offset =
+        mapped_file_offset(mappings, zero_fills, descriptor_address, descriptor_size)?;
+    let descriptor_end = descriptor_offset
+        .checked_add(descriptor_size)
+        .ok_or_else(|| {
+            GoBuildInfoFailure::Malformed("Go string descriptor range overflows".to_owned())
+        })?;
+    let descriptor = bytes
+        .get(descriptor_offset..descriptor_end)
+        .ok_or_else(|| {
+            GoBuildInfoFailure::Malformed("Go string descriptor is outside the file".to_owned())
+        })?;
+    let data_address = read_pointer_word(descriptor, 0, pointer_size, endian)?;
+    let length = read_pointer_word(descriptor, pointer_size, pointer_size, endian)?;
+    if length > MAX_BUILD_INFO_BYTES as u64 {
+        return Err(GoBuildInfoFailure::ResourceLimit(
+            "Go build-info pointer string length exceeds the 1 MiB limit".to_owned(),
+        ));
+    }
+    let length = usize::try_from(length).map_err(|_| {
+        GoBuildInfoFailure::ResourceLimit(
+            "Go build-info pointer string length does not fit this platform".to_owned(),
+        )
+    })?;
+    let offset = if length == 0 && data_address == 0 {
+        descriptor_offset
+    } else {
+        mapped_file_offset(mappings, zero_fills, data_address, length)?
+    };
+    let next = offset.checked_add(length).ok_or_else(|| {
+        GoBuildInfoFailure::Malformed("Go pointer string range overflows".to_owned())
+    })?;
+    Ok(InlineExtent {
+        location: GoStringLocation {
+            offset,
+            bytes: length,
+        },
+        next,
+    })
+}
+
+fn read_optional_pointer_extent(
+    bytes: &[u8],
+    mappings: &[FileMapping],
+    zero_fills: &[ZeroFill],
+    descriptor_address: u64,
+    pointer_size: usize,
+    pointer_field: usize,
+    endian: Endian,
+) -> Result<InlineExtent, GoBuildInfoFailure> {
+    let descriptor_size = pointer_size.checked_mul(2).ok_or_else(|| {
+        GoBuildInfoFailure::Malformed("Go string descriptor size overflows".to_owned())
+    })?;
+    if is_zero_filled_span(mappings, zero_fills, descriptor_address, descriptor_size)? {
+        return Ok(InlineExtent {
+            location: GoStringLocation {
+                offset: pointer_field,
+                bytes: 0,
+            },
+            next: pointer_field,
+        });
+    }
+    read_pointer_extent(
+        bytes,
+        mappings,
+        zero_fills,
+        descriptor_address,
+        pointer_size,
+        endian,
+    )
+}
+
+fn is_zero_filled_span(
+    mappings: &[FileMapping],
+    zero_fills: &[ZeroFill],
+    address: u64,
+    size: usize,
+) -> Result<bool, GoBuildInfoFailure> {
+    let start = u128::from(address);
+    let end = start + size as u128;
+    if !zero_fills
+        .iter()
+        .any(|zero| start >= zero.address && end <= zero.address + u128::from(zero.size))
+    {
+        return Ok(false);
+    }
+    if mappings.iter().any(|mapping| {
+        let file_end = mapping.address + u128::from(mapping.size);
+        start < file_end && mapping.address < end
+    }) {
+        return Err(GoBuildInfoFailure::Malformed(
+            "Virtual address has ambiguous file and zero-fill mappings".to_owned(),
+        ));
+    }
+    Ok(true)
 }
 
 fn verify_mapping(

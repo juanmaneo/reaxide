@@ -54,6 +54,88 @@ fn write_inline_build_info(bytes: &mut [u8], offset: usize) {
     bytes[cursor..cursor + 16].copy_from_slice(MODULE_END);
 }
 
+fn write_pointer_build_info(bytes: &mut [u8], header_offset: usize) {
+    write_pointer_build_info_with(bytes, header_offset, 8, true);
+}
+
+fn write_pointer_build_info_with(
+    bytes: &mut [u8],
+    header_offset: usize,
+    pointer_size: usize,
+    little_endian: bool,
+) {
+    const VERSION_DESCRIPTOR: usize = 512;
+    const MODULE_DESCRIPTOR: usize = 544;
+    const VERSION_OFFSET: usize = 600;
+    const MODULE_OFFSET: usize = 704;
+    let version = b"go1.26.0";
+    let module_length = 32 + MODULE_TEXT.len();
+    let put_pointer = |bytes: &mut [u8], offset, value| {
+        put_word(bytes, offset, pointer_size, value, little_endian);
+    };
+
+    bytes[header_offset + 14] = pointer_size as u8;
+    bytes[header_offset + 15] = u8::from(!little_endian);
+    put_pointer(
+        bytes,
+        header_offset + 16,
+        BASE_ADDRESS + VERSION_DESCRIPTOR as u64,
+    );
+    put_pointer(
+        bytes,
+        header_offset + 16 + pointer_size,
+        BASE_ADDRESS + MODULE_DESCRIPTOR as u64,
+    );
+    put_pointer(
+        bytes,
+        VERSION_DESCRIPTOR,
+        BASE_ADDRESS + VERSION_OFFSET as u64,
+    );
+    put_pointer(
+        bytes,
+        VERSION_DESCRIPTOR + pointer_size,
+        version.len() as u64,
+    );
+    put_pointer(
+        bytes,
+        MODULE_DESCRIPTOR,
+        BASE_ADDRESS + MODULE_OFFSET as u64,
+    );
+    put_pointer(
+        bytes,
+        MODULE_DESCRIPTOR + pointer_size,
+        module_length as u64,
+    );
+    bytes[VERSION_OFFSET..VERSION_OFFSET + version.len()].copy_from_slice(version);
+    bytes[MODULE_OFFSET..MODULE_OFFSET + 16].copy_from_slice(MODULE_START);
+    bytes[MODULE_OFFSET + 16..MODULE_OFFSET + 16 + MODULE_TEXT.len()].copy_from_slice(MODULE_TEXT);
+    bytes[MODULE_OFFSET + 16 + MODULE_TEXT.len()..MODULE_OFFSET + module_length]
+        .copy_from_slice(MODULE_END);
+}
+
+fn sectionless_elf32_big_endian_pointer() -> Vec<u8> {
+    let mut bytes = vec![0_u8; 4096];
+    bytes[..16].copy_from_slice(b"\x7fELF\x01\x02\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+    put16_order(&mut bytes, 16, 2, false);
+    put16_order(&mut bytes, 18, 3, false);
+    put32_order(&mut bytes, 20, 1, false);
+    put32_order(&mut bytes, 28, 52, false);
+    put16_order(&mut bytes, 40, 52, false);
+    put16_order(&mut bytes, 42, 32, false);
+    put16_order(&mut bytes, 44, 1, false);
+    put32_order(&mut bytes, 52, 1, false);
+    put32_order(&mut bytes, 56, 0, false);
+    put32_order(&mut bytes, 60, BASE_ADDRESS as u32, false);
+    put32_order(&mut bytes, 64, BASE_ADDRESS as u32, false);
+    put32_order(&mut bytes, 68, 4096, false);
+    put32_order(&mut bytes, 72, 4096, false);
+    put32_order(&mut bytes, 76, 6, false);
+    put32_order(&mut bytes, 80, 4096, false);
+    bytes[HEADER_OFFSET..HEADER_OFFSET + 14].copy_from_slice(b"\xff Go buildinf:");
+    write_pointer_build_info_with(&mut bytes, HEADER_OFFSET, 4, false);
+    bytes
+}
+
 fn write_varint(bytes: &mut [u8], offset: usize, value: usize) -> usize {
     assert!(value < 128);
     bytes[offset] = value as u8;
@@ -70,6 +152,34 @@ fn put32(bytes: &mut [u8], offset: usize, value: u32) {
 
 fn put64(bytes: &mut [u8], offset: usize, value: u64) {
     bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+fn put16_order(bytes: &mut [u8], offset: usize, value: u16, little: bool) {
+    bytes[offset..offset + 2].copy_from_slice(&if little {
+        value.to_le_bytes()
+    } else {
+        value.to_be_bytes()
+    });
+}
+
+fn put32_order(bytes: &mut [u8], offset: usize, value: u32, little: bool) {
+    bytes[offset..offset + 4].copy_from_slice(&if little {
+        value.to_le_bytes()
+    } else {
+        value.to_be_bytes()
+    });
+}
+
+fn put_word(bytes: &mut [u8], offset: usize, width: usize, value: u64, little: bool) {
+    match width {
+        4 => put32_order(bytes, offset, value as u32, little),
+        8 => bytes[offset..offset + 8].copy_from_slice(&if little {
+            value.to_le_bytes()
+        } else {
+            value.to_be_bytes()
+        }),
+        _ => panic!("test fixture pointer width must be 4 or 8"),
+    }
 }
 
 fn add_second_load(
@@ -203,12 +313,77 @@ fn reports_named_build_info_sections_as_unsupported() {
 }
 
 #[test]
-fn reports_pointer_encoding_as_unsupported_instead_of_absent() {
+fn reads_pointer_encoded_strings_through_virtual_mappings() {
     let mut bytes = sectionless_elf(HEADER_OFFSET);
-    bytes[HEADER_OFFSET + 15] = 0;
+    write_pointer_build_info(&mut bytes, HEADER_OFFSET);
+    let info = parse_elf_go_build_info(&bytes).unwrap().unwrap();
+
+    assert_eq!(info.encoding, GoBuildInfoEncoding::Pointer);
+    assert_eq!(info.go_version.as_deref(), Some("go1.26.0"));
+    assert_eq!(info.version_location.offset, 600);
+    assert_eq!(info.version_location.bytes, 8);
+    assert_eq!(info.module_location.offset, 704);
+    assert_eq!(info.module_location.bytes, 32 + MODULE_TEXT.len());
+    assert_eq!(info.module.path.as_deref(), Some("example.com/demo"));
+}
+
+#[test]
+fn reads_pointer_descriptors_spanning_adjacent_load_mappings() {
+    let mut bytes = sectionless_elf(HEADER_OFFSET);
+    write_pointer_build_info(&mut bytes, HEADER_OFFSET);
+    put64(&mut bytes, 96, 2048);
+    put64(&mut bytes, 104, 2048);
+    add_second_load(&mut bytes, 6, 2048, BASE_ADDRESS + 2048, 2048, 2048);
+    put64(&mut bytes, HEADER_OFFSET + 16, BASE_ADDRESS + 2040);
+    put64(&mut bytes, 2040, BASE_ADDRESS + 3000);
+    put64(&mut bytes, 2048, 8);
+    bytes.copy_within(600..608, 3000);
+
+    let info = parse_elf_go_build_info(&bytes).unwrap().unwrap();
+    assert_eq!(info.go_version.as_deref(), Some("go1.26.0"));
+    assert_eq!(info.version_location.offset, 3000);
+}
+
+#[test]
+fn reads_32_bit_big_endian_pointer_metadata() {
+    let bytes = sectionless_elf32_big_endian_pointer();
+    let info = parse_elf_go_build_info(&bytes).unwrap().unwrap();
+
+    assert_eq!(info.encoding, GoBuildInfoEncoding::Pointer);
+    assert_eq!(info.go_version.as_deref(), Some("go1.26.0"));
+    assert_eq!(info.module.path.as_deref(), Some("example.com/demo"));
+}
+
+#[test]
+fn accepts_a_zero_filled_optional_module_descriptor() {
+    let mut bytes = sectionless_elf(HEADER_OFFSET);
+    write_pointer_build_info(&mut bytes, HEADER_OFFSET);
+    let file_size = bytes.len() as u64;
+    put64(&mut bytes, HEADER_OFFSET + 24, BASE_ADDRESS + file_size);
+    put64(&mut bytes, 104, file_size + 16);
+
+    let info = parse_elf_go_build_info(&bytes).unwrap().unwrap();
+    assert_eq!(info.module_text.as_deref(), Some(""));
+    assert_eq!(info.module_location.offset, HEADER_OFFSET + 24);
+    assert_eq!(info.module_location.bytes, 0);
+}
+
+#[test]
+fn rejects_invalid_pointer_width_and_image_endianness() {
+    let mut invalid_width = sectionless_elf(HEADER_OFFSET);
+    write_pointer_build_info(&mut invalid_width, HEADER_OFFSET);
+    invalid_width[HEADER_OFFSET + 14] = 16;
     assert!(matches!(
-        parse_elf_go_build_info(&bytes),
-        Err(GoBuildInfoFailure::Unsupported(message)) if message.contains("pointer-encoded")
+        parse_elf_go_build_info(&invalid_width),
+        Err(GoBuildInfoFailure::Malformed(message)) if message.contains("pointer width")
+    ));
+
+    let mut invalid_endian = sectionless_elf(HEADER_OFFSET);
+    write_pointer_build_info(&mut invalid_endian, HEADER_OFFSET);
+    invalid_endian[HEADER_OFFSET + 15] = 1;
+    assert!(matches!(
+        parse_elf_go_build_info(&invalid_endian),
+        Err(GoBuildInfoFailure::Malformed(message)) if message.contains("byte order")
     ));
 }
 
