@@ -21,6 +21,7 @@ use serde_json::{Map, Value};
 use super::image::STRUCTURE_BYTES;
 use super::{ElfHardeningFailure, parse_elf_hardening};
 use crate::artifact_read::{ReadSubject, invalid_format, read_failure};
+use crate::macho_hardening::{MachOHardeningFailure, parse_macho_hardening};
 use crate::pe::{PeHardeningFailure, parse_pe_hardening};
 
 const OPERATION: &str = "inspect_binary_hardening";
@@ -28,8 +29,7 @@ const STRUCTURE_ALLOWANCE: &str = "The binary hardening structural allowance";
 
 /// Portable provider over one bounded, identity-checked regular file.
 ///
-/// ELF and PE images are parsed locally. Mach-O inputs fail closed until their
-/// format-specific reader is ported.
+/// ELF, PE, and Mach-O images are parsed locally.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BinaryHardeningProvider;
 
@@ -69,33 +69,36 @@ impl BinaryHardeningProvider {
             bytes: byte_count,
         };
 
-        let (format, image) = if snapshot.bytes.starts_with(b"\x7fELF") {
+        let (format, images) = if snapshot.bytes.starts_with(b"\x7fELF") {
             (
                 BinaryHardeningFormat::Elf,
-                parse_elf_hardening(&snapshot.bytes, signal).map_err(parse_failure)?,
+                vec![parse_elf_hardening(&snapshot.bytes, signal).map_err(parse_failure)?],
             )
         } else if snapshot.bytes.starts_with(b"MZ") {
             (
                 BinaryHardeningFormat::Pe,
-                parse_pe_hardening(&snapshot.bytes, signal)
-                    .map_err(|failure| parse_pe_failure(failure, &input.path))?,
+                vec![
+                    parse_pe_hardening(&snapshot.bytes, signal)
+                        .map_err(|failure| parse_pe_failure(failure, &input.path))?,
+                ],
             )
         } else if is_macho(&snapshot.bytes) {
+            (
+                BinaryHardeningFormat::MachO,
+                parse_macho_hardening(&snapshot.bytes, signal)
+                    .map_err(|failure| parse_macho_failure(failure, &input.path))?,
+            )
+        } else {
             return Err(AnalysisError::unsupported_target(
                 OPERATION,
                 input.path.clone(),
-                "This release supports ELF and PE hardening inspection; the Mach-O reader has not been ported yet.",
+                "File is not ELF, PE, or Mach-O",
             ));
-        } else {
-            (
-                BinaryHardeningFormat::Elf,
-                parse_elf_hardening(&snapshot.bytes, signal).map_err(parse_failure)?,
-            )
         };
         Ok(BinaryHardening {
             artifact,
             format,
-            images: vec![image],
+            images,
             limitations: BINARY_HARDENING_LIMITATIONS
                 .iter()
                 .map(|limitation| (*limitation).to_owned())
@@ -118,6 +121,16 @@ fn is_macho(bytes: &[u8]) -> bool {
                 | b"\xbf\xba\xfe\xca"
         )
     )
+}
+
+fn parse_macho_failure(failure: MachOHardeningFailure, path: &str) -> AnalysisError {
+    match failure {
+        MachOHardeningFailure::Malformed(message) => invalid_format(OPERATION, message, None),
+        MachOHardeningFailure::Unsupported(message) => {
+            AnalysisError::unsupported_target(OPERATION, path.to_owned(), message)
+        }
+        MachOHardeningFailure::Cancelled => AnalysisError::cancelled(OPERATION),
+    }
 }
 
 fn parse_pe_failure(failure: PeHardeningFailure, path: &str) -> AnalysisError {

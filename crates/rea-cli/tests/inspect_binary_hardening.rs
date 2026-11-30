@@ -88,7 +88,7 @@ fn reports_pe_hardening_through_the_public_cli() {
 }
 
 #[test]
-fn retains_the_oracle_parser_reason_on_malformed_elf_input() {
+fn refuses_unknown_magic_with_the_generic_unsupported_reason() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("not-elf");
     fs::write(&path, b"not an ELF image").unwrap();
@@ -98,11 +98,8 @@ fn retains_the_oracle_parser_reason_on_malformed_elf_input() {
     );
     let error = document(&output, 1);
 
-    assert_eq!(error["code"], "invalid_request");
-    assert_eq!(
-        error["details"]["issues"][0]["message"],
-        "Native directory range is truncated or outside the file"
-    );
+    assert_eq!(error["code"], "unsupported_target");
+    assert!(error.to_string().contains("File is not ELF, PE, or Mach-O"));
 }
 
 #[test]

@@ -10,4 +10,6 @@ mod artifact_read;
 pub mod byte_entropy;
 pub mod elf;
 pub mod erlang;
+mod jvm_class_identity;
+pub mod macho_hardening;
 pub mod pe;

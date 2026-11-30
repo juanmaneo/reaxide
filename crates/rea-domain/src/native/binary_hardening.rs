@@ -28,6 +28,28 @@ pub const MAX_BINARY_HARDENING_SYMBOL_NAME_BYTES: usize = 65_536;
 /// Aggregate string-table bytes examined while resolving symbol names.
 pub const MAX_BINARY_HARDENING_SYMBOL_SCAN_BYTES: u64 = 16 * 1024 * 1024;
 
+/// Return the canonical display name for a Mach-O CPU identity.
+///
+/// Subtype capability bits are excluded from the architecture name but remain
+/// part of the raw `cpu_subtype` identity.
+pub fn macho_architecture_name(cpu_type: u32, cpu_subtype: u32) -> String {
+    let subtype = cpu_subtype & 0x00ff_ffff;
+    match cpu_type {
+        0x0100_000c => match subtype {
+            12 => "arm64e.x1".to_owned(),
+            2 => "arm64e".to_owned(),
+            1 => "arm64v8".to_owned(),
+            _ => "arm64".to_owned(),
+        },
+        0x0200_000c => "arm64_32".to_owned(),
+        0x0100_0007 if subtype == 8 => "x86_64h".to_owned(),
+        0x0100_0007 => "x86_64".to_owned(),
+        7 => "i386".to_owned(),
+        12 => "arm".to_owned(),
+        _ => format!("cpu-{cpu_type:x}"),
+    }
+}
+
 /// Facts this inspection does not establish. A missing import is not evidence
 /// that the protection was left out of the build.
 ///
@@ -285,9 +307,9 @@ pub struct BinaryHardeningSlice {
     /// Declared slice size.
     pub size: u64,
     /// Mach-O `cputype`.
-    pub cpu_type: i32,
+    pub cpu_type: u32,
     /// Mach-O `cpusubtype`.
-    pub cpu_subtype: i32,
+    pub cpu_subtype: u32,
     /// Architecture name for the slice.
     pub architecture: String,
 }
