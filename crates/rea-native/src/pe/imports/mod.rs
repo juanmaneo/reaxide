@@ -3,6 +3,7 @@
 mod compat;
 mod imphash;
 mod mapping;
+pub(in crate::pe) use mapping::{FileMappingIndex, MappingFailure};
 mod ordinal_names;
 mod parser;
 mod provider;

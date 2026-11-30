@@ -11,6 +11,8 @@
 mod beam_fixture;
 #[path = "../../rea-native/tests/elf_notes/fixture.rs"]
 mod fixture;
+#[path = "../../rea-native/tests/pe_load_config/fixture.rs"]
+mod pe_load_config_fixture;
 
 use std::io::Cursor;
 
@@ -205,6 +207,7 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
             "inspect_byte_entropy",
             "inspect_erlang_beam",
             "inspect_pe_imports",
+            "inspect_pe_load_config",
             "inspect_go_binary",
         ]
     );
@@ -286,13 +289,43 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
             .get("detail")
             .is_none()
     );
-    assert_eq!(tools[6]["title"], "Inspect Go Binary");
+    assert_eq!(tools[6]["title"], "Inspect Pe Load Config");
     assert_eq!(
-        tools[6]["inputSchema"]["properties"]["architecture"]["enum"],
-        json!(["x86", "x86_64", "arm", "arm64"])
+        tools[6]["inputSchema"]["properties"]["max_file_bytes"]["minimum"],
+        64
+    );
+    assert_eq!(
+        tools[6]["inputSchema"]["properties"]["max_file_bytes"]["maximum"],
+        536_870_912
+    );
+    assert_eq!(
+        tools[6]["inputSchema"]["properties"]["max_file_bytes"]["default"],
+        67_108_864
+    );
+    assert_eq!(
+        tools[6]["inputSchema"]["properties"]["max_callbacks"]["minimum"],
+        1
+    );
+    assert_eq!(
+        tools[6]["inputSchema"]["properties"]["max_callbacks"]["default"],
+        64
+    );
+    assert_eq!(
+        tools[6]["inputSchema"]["properties"]["max_callbacks"]["maximum"],
+        4096
     );
     assert!(
         tools[6]["inputSchema"]["properties"]
+            .get("detail")
+            .is_none()
+    );
+    assert_eq!(tools[7]["title"], "Inspect Go Binary");
+    assert_eq!(
+        tools[7]["inputSchema"]["properties"]["architecture"]["enum"],
+        json!(["x86", "x86_64", "arm", "arm64"])
+    );
+    assert!(
+        tools[7]["inputSchema"]["properties"]
             .get("max_file_bytes")
             .is_none()
     );
@@ -549,11 +582,17 @@ fn tools_call_refuses_summary_detail_until_retention_is_ported() {
         "inspect_pe_imports",
         json!({"path": path.to_str().unwrap(), "detail": "summary"}),
     ));
+    let pe_load_config = exchange_one(call(
+        16,
+        "inspect_pe_load_config",
+        json!({"path": path.to_str().unwrap(), "detail": "summary"}),
+    ));
 
     for (response, operation) in [
         (&entropy, "inspect_byte_entropy"),
         (&beam, "inspect_erlang_beam"),
         (&pe_imports, "inspect_pe_imports"),
+        (&pe_load_config, "inspect_pe_load_config"),
     ] {
         let result = result_of(response);
         assert_eq!(result["isError"], true, "{result}");
@@ -562,6 +601,25 @@ fn tools_call_refuses_summary_detail_until_retention_is_ported() {
         assert_eq!(error["details"]["operation"], operation);
         assert_eq!(error["details"]["issues"][0]["path"], json!(["detail"]));
     }
+}
+
+#[test]
+fn tools_call_returns_pe_load_config_evidence_inline() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("program.exe");
+    std::fs::write(&path, pe_load_config_fixture::image(64)).unwrap();
+    let response = exchange_one(call(
+        17,
+        "inspect_pe_load_config",
+        json!({"path": path.to_str().unwrap()}),
+    ));
+    let result = result_of(&response);
+    assert!(result.get("isError").is_none(), "{result}");
+    let structured = &result["structuredContent"];
+    assert_eq!(structured["operation"], "inspect_pe_load_config");
+    assert_eq!(structured["normalized_result"]["examined_callbacks"], 3);
+    let evidence: Evidence = serde_json::from_value(structured.clone()).unwrap();
+    evidence.verify().unwrap();
 }
 
 #[test]

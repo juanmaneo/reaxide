@@ -4,10 +4,14 @@ use std::collections::BTreeMap;
 
 use super::super::hardening::{Mapping, ZeroFill};
 
+/// Failure encountered while translating a PE virtual address to a file offset.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum MappingFailure {
+pub(in crate::pe) enum MappingFailure {
+    /// A span cannot be represented or is structurally invalid.
     Malformed(String),
+    /// A span does not map to file-backed bytes.
     Unmapped(String),
+    /// A span has conflicting file or zero-fill mappings.
     Ambiguous(String),
 }
 
@@ -18,8 +22,9 @@ enum Translation {
     Conflict,
 }
 
+/// Indexed virtual-address mapping shared by PE directory parsers.
 #[derive(Debug)]
-pub(super) struct FileMappingIndex {
+pub(in crate::pe) struct FileMappingIndex {
     boundaries: Vec<u128>,
     translations: Vec<Translation>,
     run_ends: Vec<u128>,
@@ -32,7 +37,8 @@ pub(super) struct FileMappingIndex {
 }
 
 impl FileMappingIndex {
-    pub(super) fn new(mappings: &[Mapping], zero_fills: &[ZeroFill]) -> Self {
+    /// Builds an index from the image's file-backed and zero-fill spans.
+    pub(in crate::pe) fn new(mappings: &[Mapping], zero_fills: &[ZeroFill]) -> Self {
         let mut events: BTreeMap<u128, (Vec<i128>, Vec<i128>)> = BTreeMap::new();
         for mapping in mappings.iter().filter(|span| span.size > 0) {
             let Some(end) = mapping.address.checked_add(mapping.size) else {
@@ -151,7 +157,8 @@ impl FileMappingIndex {
         }
     }
 
-    pub(super) fn offset(&self, address: u128, size: u128) -> Result<usize, MappingFailure> {
+    /// Resolves a virtual address range to its file offset.
+    pub(in crate::pe) fn offset(&self, address: u128, size: u128) -> Result<usize, MappingFailure> {
         if size == 0 {
             return Err(MappingFailure::Malformed(
                 "Virtual span size is invalid".to_owned(),

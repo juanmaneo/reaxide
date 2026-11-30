@@ -76,3 +76,10 @@ pub const PE_IMPORTS_PROVIDER: ProviderIdentity = ProviderIdentity {
     name: "REA PE import parser",
     version: "1",
 };
+
+/// Portable, execution-free PE TLS and load-configuration decoding.
+pub const PE_LOAD_CONFIG_PROVIDER: ProviderIdentity = ProviderIdentity {
+    id: "rea-pe-load-config",
+    name: "REA PE TLS/load-config parser",
+    version: "1",
+};

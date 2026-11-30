@@ -30,6 +30,8 @@ pub enum Command {
     InspectKernelModule(InspectKernelModuleArguments),
     /// Inspect PE import and delay-load tables without executing the image
     InspectPeImports(InspectPeImportsArguments),
+    /// Inspect PE TLS callbacks and load configuration without executing the image
+    InspectPeLoadConfig(InspectPeLoadConfigArguments),
     /// Inspect ELF hardening properties without executing the image
     InspectBinaryHardening(InspectBinaryHardeningArguments),
     /// Inspect file-wide and block byte entropy without executing the file
@@ -84,6 +86,19 @@ pub struct InspectPeImportsArguments {
     /// Maximum imported functions across every table (default 8192)
     #[arg(long)]
     pub max_functions: Option<String>,
+}
+
+/// Arguments of `inspect-pe-load-config`.
+#[derive(Debug, Args)]
+pub struct InspectPeLoadConfigArguments {
+    /// Local PE32/PE32+ image
+    pub path: String,
+    /// Maximum stable artifact bytes to read (default 64 MiB)
+    #[arg(long)]
+    pub max_file_bytes: Option<String>,
+    /// Maximum non-null TLS callbacks to examine (default 64)
+    #[arg(long)]
+    pub max_callbacks: Option<String>,
 }
 
 /// Arguments of `inspect-binary-hardening`.

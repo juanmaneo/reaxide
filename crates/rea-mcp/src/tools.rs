@@ -9,7 +9,7 @@
 use rea_application::binary_diagnostics::{
     byte_entropy::ByteEntropyService, elf_notes::ElfNotesService,
     hardening::BinaryHardeningService, kernel_module::KernelModuleService,
-    pe_imports::PeImportsService,
+    pe_imports::PeImportsService, pe_load_config::PeLoadConfigService,
 };
 use rea_application::erlang::beam::BeamService;
 use rea_application::go::binary::GoBinaryService;
@@ -44,11 +44,15 @@ use rea_domain::native::pe_imports::{
     MAX_INSPECT_PE_IMPORT_FILE_BYTES, MAX_INSPECT_PE_IMPORT_FUNCTIONS,
     MIN_INSPECT_PE_IMPORT_FILE_BYTES,
 };
+use rea_domain::native::pe_load_config::{
+    DEFAULT_INSPECT_PE_LOAD_CONFIG_CALLBACKS, DEFAULT_INSPECT_PE_LOAD_CONFIG_FILE_BYTES,
+    MAX_INSPECT_PE_LOAD_CONFIG_CALLBACKS, MAX_INSPECT_PE_LOAD_CONFIG_FILE_BYTES,
+};
 use rea_native::GoBinaryProvider;
 use rea_native::byte_entropy::ByteEntropyProvider;
 use rea_native::elf::{BinaryHardeningProvider, ElfNotesProvider, KernelModuleProvider};
 use rea_native::erlang::BeamProvider;
-use rea_native::pe::PeImportsProvider;
+use rea_native::pe::{PeImportsProvider, PeLoadConfigProvider};
 use serde_json::{Value, json};
 
 use crate::protocol::RpcError;
@@ -75,7 +79,7 @@ struct Tool {
 
 const FILE_BYTES_DESCRIPTION: &str = "Maximum stable artifact bytes to read (default 64 MiB)";
 
-const TOOLS: [Tool; 7] = [
+const TOOLS: [Tool; 8] = [
     Tool {
         name: "inspect_elf_notes",
         description: "Inspect one explicit local ELF32/ELF64 image's PT_NOTE program headers and SHT_NOTE sections without executing it or opening a disassembler. Returns note-table file ranges, owners, types, descriptor SHA-256 and hex previews, plus GNU build-id, ABI-tag and gold-version fields and Linux CORE process, mapping, signal, and auxv notes when those descriptors match. A missing table is observed absence of those declarations, not proof the image never carried notes in another container. Reads a stable regular file; malformed ELF headers, truncated notes and exhausted budgets return no partial success. Portable on supported Node hosts; no debug package or catalog is required.",
@@ -255,6 +259,33 @@ const TOOLS: [Tool; 7] = [
         run: run_pe_imports,
     },
     Tool {
+        name: "inspect_pe_load_config",
+        description: "Inspect one explicit local PE32/PE32+ image's TLS callbacks and sized load configuration without executing it or opening a disassembler. Returns callback VA/RVA/file offsets and sections, security cookie, SafeSEH for PE32, CFG flags and table pointers/counts, EH continuation and XFG fields. GuardFlags-derived mitigation claims are labeled inferred, not verified observations. Missing TLS or load-config directories are reported as null. Reads a stable regular file; malformed structures and exhausted callback budgets fail without partial success. Complete output only; summary detail and retained views are not available.",
+        path_description: "Absolute filesystem path to a PE32/PE32+ image",
+        integers: &[
+            (
+                "max_file_bytes",
+                IntegerMember {
+                    minimum: 64,
+                    maximum: MAX_INSPECT_PE_LOAD_CONFIG_FILE_BYTES,
+                    default: Some(DEFAULT_INSPECT_PE_LOAD_CONFIG_FILE_BYTES),
+                    description: FILE_BYTES_DESCRIPTION,
+                },
+            ),
+            (
+                "max_callbacks",
+                IntegerMember {
+                    minimum: 1,
+                    maximum: MAX_INSPECT_PE_LOAD_CONFIG_CALLBACKS,
+                    default: Some(DEFAULT_INSPECT_PE_LOAD_CONFIG_CALLBACKS),
+                    description: "Maximum non-null TLS callbacks to examine; exceeding the budget fails without partial success",
+                },
+            ),
+        ],
+        architecture: false,
+        run: run_pe_load_config,
+    },
+    Tool {
         name: "inspect_go_binary",
         description: "Inspect embedded Go compiler, module and build settings in one explicit local ELF, PE, thin Mach-O or caller-selected universal Mach-O slice. Reads stable bytes without installing Go, opening a disassembler, executing the target, writing temporary files or accessing the network. Preserves the original artifact identity and file-relative build-info ranges; absent metadata does not establish that the image is not Go.",
         path_description: "Absolute filesystem path to a Go executable or library",
@@ -304,6 +335,13 @@ fn run_pe_imports(
     signal: &CancellationSignal,
 ) -> Result<Evidence, AnalysisError> {
     PeImportsService::new(PeImportsProvider).inspect(arguments, signal)
+}
+
+fn run_pe_load_config(
+    arguments: Option<&Value>,
+    signal: &CancellationSignal,
+) -> Result<Evidence, AnalysisError> {
+    PeLoadConfigService::new(PeLoadConfigProvider).inspect(arguments, signal)
 }
 
 fn run_go_binary(

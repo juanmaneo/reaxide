@@ -5,7 +5,11 @@
 mod go_build_info;
 mod hardening;
 mod imports;
+mod load_config;
+mod load_config_provider;
 
 pub use go_build_info::parse_pe_go_build_info;
 pub use hardening::{PeHardeningFailure, parse_pe_hardening};
 pub use imports::{PeImportsFailure, PeImportsProvider, parse_pe_imports};
+pub use load_config::{PeLoadConfigFailure, PeLoadConfigLimit, parse_pe_load_config};
+pub use load_config_provider::PeLoadConfigProvider;
