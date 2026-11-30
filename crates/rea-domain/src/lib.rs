@@ -14,6 +14,7 @@ pub mod error;
 pub mod evidence;
 pub mod go;
 pub mod go_binary;
+pub mod go_binary_view;
 pub mod input;
 pub mod json;
 pub mod native;
