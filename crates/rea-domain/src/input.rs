@@ -87,6 +87,20 @@ impl<'a> InputObject<'a> {
         Some(text.clone())
     }
 
+    /// An optional string, or `Some(None)` when absent. `None` means the
+    /// member was refused and its issue was recorded.
+    pub fn optional_string(&mut self, key: &'static str) -> Option<Option<String>> {
+        match self.member(key) {
+            None => Some(None),
+            Some(Value::String(value)) => Some(Some(value.clone())),
+            Some(_) => {
+                self.issues
+                    .push(type_issue([key], InputIssueReason::InvalidType, "string"));
+                None
+            }
+        }
+    }
+
     /// An integer within `minimum..=maximum`, or `default` when absent.
     pub fn integer(
         &mut self,
