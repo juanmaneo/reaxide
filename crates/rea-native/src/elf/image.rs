@@ -26,7 +26,7 @@ use super::section_names::{
 
 /// The structural decoding allowance for headers, tables, and section names.
 pub(crate) const STRUCTURE_BYTES: usize = 16 * 1024 * 1024;
-const PT_LOAD: u32 = 1;
+pub(crate) const PT_LOAD: u32 = 1;
 const SHT_NULL: u32 = 0;
 const SHT_PROGBITS: u32 = 1;
 const SHT_STRTAB: u32 = 3;

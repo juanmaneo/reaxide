@@ -7,6 +7,7 @@
 
 mod budget;
 mod descriptors;
+mod go_build_info;
 mod hardening;
 mod hardening_provider;
 mod header;
@@ -17,6 +18,7 @@ mod notes;
 mod provider;
 mod section_names;
 
+pub use go_build_info::{GoBuildInfoFailure, parse_elf_go_build_info};
 pub use hardening::{ElfHardeningFailure, parse_elf_hardening};
 pub use hardening_provider::BinaryHardeningProvider;
 pub use kernel_module::parse_kernel_module;

@@ -1,0 +1,459 @@
+//! Go inline build-info discovery in ELF writable data mappings.
+//!
+//! Upstream references: `upstream:src/go/GoBuildInfoSearch.ts` and
+//! `upstream:src/go/GoBinaryImage.ts`.
+
+use rea_domain::go::{
+    GoBuildInfo, GoBuildInfoEncoding, GoStringLocation, encode_go_bytes_base64,
+    parse_go_module_bytes,
+};
+use thiserror::Error;
+
+use super::image::{ElfImageFailure, PT_LOAD, admit_load_sizes, file_range, read_elf_directory};
+
+const PF_X: u32 = 1;
+const PF_W: u32 = 2;
+const INLINE_FLAG: u8 = 2;
+const MAGIC: &[u8; 14] = b"\xff Go buildinf:";
+const MODULE_START: &[u8; 16] = &[
+    0x30, 0x77, 0xaf, 0x0c, 0x92, 0x74, 0x08, 0x02, 0x41, 0xe1, 0xc1, 0x07, 0xe6, 0xd6, 0x18, 0xe6,
+];
+const MODULE_END: &[u8; 16] = &[
+    0xf9, 0x32, 0x43, 0x31, 0x86, 0x18, 0x20, 0x72, 0x00, 0x82, 0x42, 0x10, 0x41, 0x16, 0xd8, 0xf2,
+];
+const MAX_BUILD_INFO_BYTES: usize = 1024 * 1024;
+const MAX_HEADER_SEARCH_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Why Go build-info could not be read from an ELF image.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum GoBuildInfoFailure {
+    /// The image or embedded metadata violates its declared format.
+    #[error("{0}")]
+    Malformed(String),
+    /// The image uses a valid build-info feature not implemented by this reader.
+    #[error("{0}")]
+    Unsupported(String),
+    /// A fixed structural or input-work budget was exhausted.
+    #[error("{0}")]
+    ResourceLimit(String),
+}
+
+impl From<ElfImageFailure> for GoBuildInfoFailure {
+    fn from(failure: ElfImageFailure) -> Self {
+        match failure {
+            ElfImageFailure::Malformed(message) => Self::Malformed(message),
+            ElfImageFailure::Structure(message) => Self::ResourceLimit(message),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SearchRange {
+    address: u64,
+    offset: usize,
+    size: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FileMapping {
+    address: u128,
+    offset: u64,
+    size: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ZeroFill {
+    address: u128,
+    size: u64,
+}
+
+#[derive(Debug, Clone)]
+struct InlineExtent {
+    location: GoStringLocation,
+    next: usize,
+}
+
+/// Read sectionless Go inline build-info from writable, non-executable ELF loads.
+///
+/// This slice intentionally supports only Go's inline string encoding. A valid
+/// pointer-encoded header returns [`GoBuildInfoFailure::Unsupported`]. No code
+/// is loaded or executed. `Ok(None)` means no aligned Go marker was observed in
+/// the admitted writable data mappings; it is not a verdict that the image is
+/// not Go software.
+pub fn parse_elf_go_build_info(bytes: &[u8]) -> Result<Option<GoBuildInfo>, GoBuildInfoFailure> {
+    let directory = read_elf_directory(bytes)?;
+    if directory.sections.iter().any(|section| {
+        section
+            .name
+            .as_ref()
+            .and_then(|name| directory.names.get(name.clone()))
+            == Some(b".go.buildinfo")
+    }) {
+        return Err(GoBuildInfoFailure::Unsupported(
+            "named ELF Go build-info sections are not yet supported".to_owned(),
+        ));
+    }
+
+    let mut mappings = Vec::new();
+    let mut zero_fills = Vec::new();
+    let mut search_ranges = Vec::new();
+    for program in &directory.programs {
+        let segment = program.header;
+        if segment.program_type != PT_LOAD {
+            continue;
+        }
+        admit_load_sizes(&segment, directory.class)?;
+        if segment.file_size != 0 {
+            let range =
+                file_range(bytes.len(), segment.offset, segment.file_size).ok_or_else(|| {
+                    GoBuildInfoFailure::Malformed(
+                        "ELF load segment range is outside the file".to_owned(),
+                    )
+                })?;
+            mappings.push(FileMapping {
+                address: u128::from(segment.virtual_address),
+                offset: segment.offset,
+                size: segment.file_size,
+            });
+            if segment.flags & PF_W != 0 && segment.flags & PF_X == 0 {
+                search_ranges.push((
+                    SearchRange {
+                        address: segment.virtual_address,
+                        offset: range.start,
+                        size: range.len(),
+                    },
+                    segment.offset,
+                    segment.file_size,
+                ));
+            }
+        }
+        if segment.memory_size > segment.file_size {
+            zero_fills.push(ZeroFill {
+                address: u128::from(segment.virtual_address) + u128::from(segment.file_size),
+                size: segment.memory_size - segment.file_size,
+            });
+        }
+    }
+
+    let mut remaining_search_bytes = MAX_HEADER_SEARCH_BYTES;
+    let mut searched = std::collections::HashSet::new();
+    for (search, file_offset, file_size) in search_ranges {
+        let identity = (file_offset, file_size, search.address % 16);
+        if !searched.insert(identity) {
+            continue;
+        }
+        let size = u64::try_from(search.size).unwrap_or(u64::MAX);
+        if size > remaining_search_bytes {
+            return Err(GoBuildInfoFailure::ResourceLimit(
+                "Go build-info discovery exceeds the cumulative 256 MiB header-search budget"
+                    .to_owned(),
+            ));
+        }
+        remaining_search_bytes -= size;
+
+        let Some(header) = find_header(bytes, search)? else {
+            continue;
+        };
+        let address = search
+            .address
+            .checked_add(u64::try_from(header - search.offset).unwrap_or(u64::MAX))
+            .ok_or_else(|| {
+                GoBuildInfoFailure::Malformed("Go header address overflows".to_owned())
+            })?;
+        verify_mapping(&mappings, &zero_fills, address, header, 32)?;
+        return parse_inline_build_info(bytes, search, header, address, &mappings, &zero_fills)
+            .map(Some);
+    }
+
+    Ok(None)
+}
+
+fn find_header(bytes: &[u8], search: SearchRange) -> Result<Option<usize>, GoBuildInfoFailure> {
+    let end = search
+        .offset
+        .checked_add(search.size)
+        .ok_or_else(|| GoBuildInfoFailure::Malformed("ELF search range overflows".to_owned()))?;
+    let mapping = bytes.get(search.offset..end).ok_or_else(|| {
+        GoBuildInfoFailure::Malformed("ELF search range is outside the file".to_owned())
+    })?;
+    let initial = usize::try_from((16 - (search.address % 16)) % 16).unwrap_or(0);
+    for (relative, candidate) in mapping.windows(MAGIC.len()).enumerate().skip(initial) {
+        if candidate != MAGIC {
+            continue;
+        }
+        let address = search
+            .address
+            .checked_add(u64::try_from(relative).unwrap_or(u64::MAX))
+            .ok_or_else(|| {
+                GoBuildInfoFailure::Malformed("Go header address overflows".to_owned())
+            })?;
+        if address % 16 != 0 {
+            continue;
+        }
+        let offset = search.offset.checked_add(relative).ok_or_else(|| {
+            GoBuildInfoFailure::Malformed("Go header offset overflows".to_owned())
+        })?;
+        if end.saturating_sub(offset) < 32 {
+            return Err(GoBuildInfoFailure::Malformed(
+                "Go build-info header is truncated".to_owned(),
+            ));
+        }
+        return Ok(Some(offset));
+    }
+    Ok(None)
+}
+
+fn parse_inline_build_info(
+    bytes: &[u8],
+    search: SearchRange,
+    header: usize,
+    header_address: u64,
+    mappings: &[FileMapping],
+    zero_fills: &[ZeroFill],
+) -> Result<GoBuildInfo, GoBuildInfoFailure> {
+    let header_end = header
+        .checked_add(32)
+        .ok_or_else(|| GoBuildInfoFailure::Malformed("Go header range overflows".to_owned()))?;
+    let header_bytes = bytes.get(header..header_end).ok_or_else(|| {
+        GoBuildInfoFailure::Malformed("Go build-info header is truncated".to_owned())
+    })?;
+    if header_bytes.get(..MAGIC.len()) != Some(MAGIC.as_slice()) {
+        return Err(GoBuildInfoFailure::Malformed(
+            "Go build-info header mapping is inconsistent".to_owned(),
+        ));
+    }
+    let flags = header_bytes[15];
+    if flags & !3 != 0 {
+        return Err(GoBuildInfoFailure::Unsupported(
+            "Go build-info flags contain an unsupported format bit".to_owned(),
+        ));
+    }
+    if flags & INLINE_FLAG == 0 {
+        return Err(GoBuildInfoFailure::Unsupported(
+            "Go pointer-encoded build-info is not yet supported".to_owned(),
+        ));
+    }
+
+    let search_end = inline_data_end(search, header, header_address, mappings)?;
+    let version_extent = read_inline_extent(bytes, header_end, search_end)?;
+    let module_extent = read_inline_extent(bytes, version_extent.next, search_end)?;
+    let mapped_size = module_extent.next.checked_sub(header).ok_or_else(|| {
+        GoBuildInfoFailure::Malformed("Go build-info extent precedes its header".to_owned())
+    })?;
+    verify_mapping(mappings, zero_fills, header_address, header, mapped_size)?;
+    if version_extent.location.bytes == 0 {
+        return Err(GoBuildInfoFailure::Malformed(
+            "Go build-info compiler version is empty".to_owned(),
+        ));
+    }
+    if version_extent
+        .location
+        .bytes
+        .checked_add(module_extent.location.bytes)
+        .is_none_or(|total| total > MAX_BUILD_INFO_BYTES)
+    {
+        return Err(GoBuildInfoFailure::ResourceLimit(
+            "Go build-info strings exceed the aggregate 1 MiB limit".to_owned(),
+        ));
+    }
+
+    let version_bytes = bytes
+        .get(version_extent.location.offset..version_extent.next)
+        .ok_or_else(|| GoBuildInfoFailure::Malformed("Go version range is truncated".to_owned()))?;
+    let module_bytes = bytes
+        .get(module_extent.location.offset..module_extent.next)
+        .ok_or_else(|| GoBuildInfoFailure::Malformed("Go module range is truncated".to_owned()))?;
+    let module_body = if module_bytes.is_empty() {
+        module_bytes
+    } else {
+        if module_bytes.len() < 33
+            || module_bytes.get(..16) != Some(MODULE_START.as_slice())
+            || module_bytes.get(module_bytes.len() - 16..) != Some(MODULE_END.as_slice())
+            || module_bytes.get(module_bytes.len() - 17) != Some(&b'\n')
+        {
+            return Err(GoBuildInfoFailure::Malformed(
+                "Go module string framing is invalid".to_owned(),
+            ));
+        }
+        &module_bytes[16..module_bytes.len() - 16]
+    };
+
+    Ok(GoBuildInfo {
+        header_offset: header,
+        encoding: GoBuildInfoEncoding::Inline,
+        go_version: std::str::from_utf8(version_bytes).ok().map(str::to_owned),
+        go_version_bytes_base64: encode_go_bytes_base64(version_bytes),
+        module_text: std::str::from_utf8(module_body).ok().map(str::to_owned),
+        module_bytes_base64: encode_go_bytes_base64(module_bytes),
+        version_location: version_extent.location,
+        module_location: module_extent.location,
+        module: parse_go_module_bytes(module_body),
+    })
+}
+
+fn inline_data_end(
+    search: SearchRange,
+    header: usize,
+    header_address: u64,
+    mappings: &[FileMapping],
+) -> Result<usize, GoBuildInfoFailure> {
+    let mut end = search
+        .offset
+        .checked_add(search.size)
+        .ok_or_else(|| GoBuildInfoFailure::Malformed("ELF search range overflows".to_owned()))?;
+    let address = u128::from(header_address);
+    for mapping in mappings {
+        let Some(delta) = address.checked_sub(mapping.address) else {
+            continue;
+        };
+        if delta >= u128::from(mapping.size) {
+            continue;
+        }
+        let Some(file_offset) = u128::from(mapping.offset).checked_add(delta) else {
+            continue;
+        };
+        if usize::try_from(file_offset).ok() == Some(header) {
+            let mapping_end = u128::from(mapping.offset) + u128::from(mapping.size);
+            if let Ok(mapping_end) = usize::try_from(mapping_end) {
+                end = end.max(mapping_end);
+            }
+        }
+    }
+    Ok(end)
+}
+
+fn verify_mapping(
+    mappings: &[FileMapping],
+    zero_fills: &[ZeroFill],
+    address: u64,
+    file_offset: usize,
+    size: usize,
+) -> Result<(), GoBuildInfoFailure> {
+    let mapped = mapped_file_offset(mappings, zero_fills, address, size)?;
+    if mapped != file_offset {
+        return Err(GoBuildInfoFailure::Malformed(
+            "Go build-info bytes disagree with their virtual mapping".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn mapped_file_offset(
+    mappings: &[FileMapping],
+    zero_fills: &[ZeroFill],
+    address: u64,
+    size: usize,
+) -> Result<usize, GoBuildInfoFailure> {
+    let start = u128::from(address);
+    let end = start + size as u128;
+    let mut origin = None;
+    let mut spans = Vec::new();
+    for mapping in mappings {
+        let mapping_end = mapping.address + u128::from(mapping.size);
+        let overlap_start = start.max(mapping.address);
+        let overlap_end = end.min(mapping_end);
+        if overlap_start >= overlap_end {
+            continue;
+        }
+        let candidate_origin = i128::from(mapping.offset) + start as i128 - mapping.address as i128;
+        if origin.is_some_and(|found| found != candidate_origin) {
+            return Err(GoBuildInfoFailure::Malformed(
+                "Virtual span has ambiguous or noncontiguous file mappings".to_owned(),
+            ));
+        }
+        origin = Some(candidate_origin);
+        spans.push((overlap_start, overlap_end));
+    }
+    let origin = origin.ok_or_else(|| {
+        GoBuildInfoFailure::Malformed(
+            "Virtual address or string range is not file mapped".to_owned(),
+        )
+    })?;
+    if zero_fills.iter().any(|zero| {
+        let zero_start = zero.address;
+        let zero_end = zero_start + u128::from(zero.size);
+        start < zero_end && zero_start < end
+    }) {
+        return Err(GoBuildInfoFailure::Malformed(
+            "Virtual address has ambiguous file and zero-fill mappings".to_owned(),
+        ));
+    }
+    spans.sort_unstable_by_key(|span| span.0);
+    let mut cursor = start;
+    for (span_start, span_end) in spans {
+        if span_start > cursor {
+            return Err(GoBuildInfoFailure::Malformed(
+                "Virtual address or string range is not file mapped".to_owned(),
+            ));
+        }
+        cursor = cursor.max(span_end);
+    }
+    if cursor < end {
+        return Err(GoBuildInfoFailure::Malformed(
+            "Virtual address or string range is not file mapped".to_owned(),
+        ));
+    }
+    usize::try_from(origin).map_err(|_| {
+        GoBuildInfoFailure::Malformed("Mapped file offset is outside the file".to_owned())
+    })
+}
+
+fn read_inline_extent(
+    bytes: &[u8],
+    offset: usize,
+    end: usize,
+) -> Result<InlineExtent, GoBuildInfoFailure> {
+    let mut length = 0_u64;
+    for index in 0..10 {
+        let position = offset.checked_add(index).ok_or_else(|| {
+            GoBuildInfoFailure::Malformed("Go build-info varint range overflows".to_owned())
+        })?;
+        if position >= end {
+            return Err(GoBuildInfoFailure::Malformed(
+                "Go build-info varint is truncated".to_owned(),
+            ));
+        }
+        let byte = *bytes.get(position).ok_or_else(|| {
+            GoBuildInfoFailure::Malformed("Go build-info varint is outside the file".to_owned())
+        })?;
+        if index == 9 && byte > 1 {
+            return Err(GoBuildInfoFailure::Malformed(
+                "Go build-info varint overflows 64 bits".to_owned(),
+            ));
+        }
+        length |= u64::from(byte & 0x7f) << (index * 7);
+        if byte & 0x80 == 0 {
+            if length > MAX_BUILD_INFO_BYTES as u64 {
+                return Err(GoBuildInfoFailure::ResourceLimit(
+                    "Go build-info string length exceeds the 1 MiB limit".to_owned(),
+                ));
+            }
+            let size = usize::try_from(length).map_err(|_| {
+                GoBuildInfoFailure::ResourceLimit(
+                    "Go build-info string length does not fit this platform".to_owned(),
+                )
+            })?;
+            let content = position.checked_add(1).ok_or_else(|| {
+                GoBuildInfoFailure::Malformed("Go string offset overflows".to_owned())
+            })?;
+            let next = content.checked_add(size).ok_or_else(|| {
+                GoBuildInfoFailure::Malformed("Go string range overflows".to_owned())
+            })?;
+            if next > end {
+                return Err(GoBuildInfoFailure::Malformed(
+                    "Go build-info string range is truncated".to_owned(),
+                ));
+            }
+            return Ok(InlineExtent {
+                location: GoStringLocation {
+                    offset: content,
+                    bytes: size,
+                },
+                next,
+            });
+        }
+    }
+    Err(GoBuildInfoFailure::Malformed(
+        "Go build-info varint is unterminated".to_owned(),
+    ))
+}

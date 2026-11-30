@@ -61,6 +61,50 @@ pub struct GoModuleMetadata {
     pub complete: bool,
 }
 
+/// Encoding used by the compiler to store Go build-info strings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GoBuildInfoEncoding {
+    /// Strings use inline varint-length-prefixed bytes.
+    Inline,
+    /// Strings are referenced through Go string descriptors.
+    Pointer,
+}
+
+/// Exact file span of one embedded string's contents, excluding its length/header.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoStringLocation {
+    /// Byte offset in the selected image.
+    pub offset: usize,
+    /// Number of content bytes.
+    pub bytes: usize,
+}
+
+/// Compiler build metadata and the parsed module body, preserving source bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoBuildInfo {
+    /// File offset of the 32-byte build-info header.
+    pub header_offset: usize,
+    /// Compiler-selected string encoding.
+    pub encoding: GoBuildInfoEncoding,
+    /// Decoded compiler version, or `None` for invalid UTF-8.
+    pub go_version: Option<String>,
+    /// Exact compiler-version bytes encoded as canonical base64.
+    pub go_version_bytes_base64: String,
+    /// Decoded module text, or `None` for invalid UTF-8.
+    pub module_text: Option<String>,
+    /// Exact framed module bytes encoded as canonical base64.
+    pub module_bytes_base64: String,
+    /// Compiler-version content range in the selected image.
+    pub version_location: GoStringLocation,
+    /// Framed module content range in the selected image.
+    pub module_location: GoStringLocation,
+    /// Parsed module records and retained undecodable records.
+    pub module: GoModuleMetadata,
+}
+
 #[derive(Clone, Copy)]
 enum PreviousModule {
     Main,
@@ -93,7 +137,9 @@ pub fn parse_go_module_bytes(source: &[u8]) -> GoModuleMetadata {
         match std::str::from_utf8(bytes) {
             Ok("") => {}
             Err(_) => {
-                result.unparsed_line_bytes_base64.push(base64(bytes));
+                result
+                    .unparsed_line_bytes_base64
+                    .push(encode_go_bytes_base64(bytes));
                 if bytes.starts_with(b"mod\t")
                     || bytes.starts_with(b"dep\t")
                     || bytes.starts_with(b"=>\t")
@@ -321,7 +367,8 @@ fn parse_hex(digits: &[u8]) -> Option<u32> {
     })
 }
 
-fn base64(bytes: &[u8]) -> String {
+/// Encode exact bytes as canonical RFC 4648 base64 without line wrapping.
+pub fn encode_go_bytes_base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut encoded = String::new();
     for chunk in bytes.chunks(3) {
@@ -518,10 +565,10 @@ mod tests {
 
     #[test]
     fn base64_encoder_matches_canonical_padding() {
-        assert_eq!(base64(b"f"), "Zg==");
-        assert_eq!(base64(b"fo"), "Zm8=");
-        assert_eq!(base64(b"foo"), "Zm9v");
-        assert_eq!(base64(b"foob"), "Zm9vYg==");
+        assert_eq!(encode_go_bytes_base64(b"f"), "Zg==");
+        assert_eq!(encode_go_bytes_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_go_bytes_base64(b"foo"), "Zm9v");
+        assert_eq!(encode_go_bytes_base64(b"foob"), "Zm9vYg==");
     }
 
     #[test]
