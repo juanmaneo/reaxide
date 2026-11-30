@@ -27,6 +27,37 @@ const MODULE_END: &[u8; 16] = &[
 const MAX_BUILD_INFO_BYTES: usize = 1024 * 1024;
 const MAX_HEADER_SEARCH_BYTES: u64 = 256 * 1024 * 1024;
 
+/// Resource boundary that refused Go build-info decoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoBuildInfoResourceBoundary {
+    /// Cumulative native-image range scanning.
+    Search,
+    /// Embedded Go build-info strings.
+    BuildInfo,
+    /// Native-image structural tables and commands.
+    Structure,
+}
+
+impl GoBuildInfoResourceBoundary {
+    /// The fixed byte allowance for this boundary.
+    pub const fn maximum_bytes(self) -> u64 {
+        match self {
+            Self::Search => 256 * 1024 * 1024,
+            Self::BuildInfo => 1024 * 1024,
+            Self::Structure => 16 * 1024 * 1024,
+        }
+    }
+
+    /// Stable machine-readable boundary name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Search => "search",
+            Self::BuildInfo => "build-info",
+            Self::Structure => "structure",
+        }
+    }
+}
+
 /// Why Go build-info could not be read from an ELF image.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum GoBuildInfoFailure {
@@ -36,16 +67,27 @@ pub enum GoBuildInfoFailure {
     /// The image uses a valid build-info feature not implemented by this reader.
     #[error("{0}")]
     Unsupported(String),
-    /// A fixed structural or input-work budget was exhausted.
-    #[error("{0}")]
-    ResourceLimit(String),
+    /// A fixed parser or input-work budget was exhausted.
+    #[error("{message}")]
+    ResourceLimit {
+        /// The boundary that refused decoding.
+        boundary: GoBuildInfoResourceBoundary,
+        /// Caller-facing refusal detail.
+        message: String,
+    },
+    /// Parsing was cancelled before producing a report.
+    #[error("Go build-info inspection was cancelled")]
+    Cancelled,
 }
 
 impl From<ElfImageFailure> for GoBuildInfoFailure {
     fn from(failure: ElfImageFailure) -> Self {
         match failure {
             ElfImageFailure::Malformed(message) => Self::Malformed(message),
-            ElfImageFailure::Structure(message) => Self::ResourceLimit(message),
+            ElfImageFailure::Structure(message) => Self::ResourceLimit {
+                boundary: GoBuildInfoResourceBoundary::Structure,
+                message,
+            },
         }
     }
 }
@@ -195,10 +237,12 @@ pub(crate) fn parse_go_build_info(
         }
         let size = u64::try_from(search.size).unwrap_or(u64::MAX);
         if size > remaining_search_bytes {
-            return Err(GoBuildInfoFailure::ResourceLimit(
-                "Go build-info discovery exceeds the cumulative 256 MiB header-search budget"
-                    .to_owned(),
-            ));
+            return Err(GoBuildInfoFailure::ResourceLimit {
+                boundary: GoBuildInfoResourceBoundary::Search,
+                message:
+                    "Go build-info discovery exceeds the cumulative 256 MiB header-search budget"
+                        .to_owned(),
+            });
         }
         remaining_search_bytes -= size;
 
@@ -338,9 +382,10 @@ fn parse_build_info(
         .checked_add(module_extent.location.bytes)
         .is_none_or(|total| total > MAX_BUILD_INFO_BYTES)
     {
-        return Err(GoBuildInfoFailure::ResourceLimit(
-            "Go build-info strings exceed the aggregate 1 MiB limit".to_owned(),
-        ));
+        return Err(GoBuildInfoFailure::ResourceLimit {
+            boundary: GoBuildInfoResourceBoundary::BuildInfo,
+            message: "Go build-info strings exceed the aggregate 1 MiB limit".to_owned(),
+        });
     }
 
     let version_end = version_extent
@@ -459,14 +504,14 @@ fn read_pointer_extent(
     let data_address = read_pointer_word(descriptor, 0, pointer_size, endian)?;
     let length = read_pointer_word(descriptor, pointer_size, pointer_size, endian)?;
     if length > MAX_BUILD_INFO_BYTES as u64 {
-        return Err(GoBuildInfoFailure::ResourceLimit(
-            "Go build-info pointer string length exceeds the 1 MiB limit".to_owned(),
-        ));
+        return Err(GoBuildInfoFailure::ResourceLimit {
+            boundary: GoBuildInfoResourceBoundary::BuildInfo,
+            message: "Go build-info pointer string length exceeds the 1 MiB limit".to_owned(),
+        });
     }
-    let length = usize::try_from(length).map_err(|_| {
-        GoBuildInfoFailure::ResourceLimit(
-            "Go build-info pointer string length does not fit this platform".to_owned(),
-        )
+    let length = usize::try_from(length).map_err(|_| GoBuildInfoFailure::ResourceLimit {
+        boundary: GoBuildInfoResourceBoundary::BuildInfo,
+        message: "Go build-info pointer string length does not fit this platform".to_owned(),
     })?;
     let offset = if length == 0 && data_address == 0 {
         descriptor_offset
@@ -672,14 +717,14 @@ fn read_inline_extent(
         length |= u64::from(byte & 0x7f) << (index * 7);
         if byte & 0x80 == 0 {
             if length > MAX_BUILD_INFO_BYTES as u64 {
-                return Err(GoBuildInfoFailure::ResourceLimit(
-                    "Go build-info string length exceeds the 1 MiB limit".to_owned(),
-                ));
+                return Err(GoBuildInfoFailure::ResourceLimit {
+                    boundary: GoBuildInfoResourceBoundary::BuildInfo,
+                    message: "Go build-info string length exceeds the 1 MiB limit".to_owned(),
+                });
             }
-            let size = usize::try_from(length).map_err(|_| {
-                GoBuildInfoFailure::ResourceLimit(
-                    "Go build-info string length does not fit this platform".to_owned(),
-                )
+            let size = usize::try_from(length).map_err(|_| GoBuildInfoFailure::ResourceLimit {
+                boundary: GoBuildInfoResourceBoundary::BuildInfo,
+                message: "Go build-info string length does not fit this platform".to_owned(),
             })?;
             let content = position.checked_add(1).ok_or_else(|| {
                 GoBuildInfoFailure::Malformed("Go string offset overflows".to_owned())

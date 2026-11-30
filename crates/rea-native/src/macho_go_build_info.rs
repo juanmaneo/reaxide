@@ -169,9 +169,10 @@ fn read_header(bytes: &[u8]) -> Result<Header, GoBuildInfoFailure> {
     let command_bytes = usize::try_from(read_u32(bytes, 20, little)?)
         .map_err(|_| malformed("Mach-O load-command size is invalid"))?;
     if command_bytes > MAX_LOAD_COMMAND_BYTES {
-        return Err(GoBuildInfoFailure::ResourceLimit(format!(
-            "Mach-O load commands exceed the {MAX_LOAD_COMMAND_BYTES}-byte limit"
-        )));
+        return Err(GoBuildInfoFailure::ResourceLimit {
+            boundary: crate::elf::GoBuildInfoResourceBoundary::Structure,
+            message: format!("Mach-O load commands exceed the {MAX_LOAD_COMMAND_BYTES}-byte limit"),
+        });
     }
     let command_end = size
         .checked_add(command_bytes)

@@ -1,0 +1,342 @@
+//! `inspect_go_binary` through the shared service and stable-read provider.
+
+#![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+
+use std::cell::Cell;
+use std::fs;
+
+use rea_application::go::binary::{GoBinaryPort, GoBinaryService};
+use rea_domain::cancellation::CancellationSignal;
+use rea_domain::error::{AnalysisError, AnalysisErrorKind};
+use rea_domain::evidence::Evidence;
+use rea_domain::go::{GoBuildInfo, GoBuildInfoEncoding, GoModuleMetadata, GoStringLocation};
+use rea_domain::go_binary::{
+    GoBinary, GoBinaryByteOrder, GoBinaryFormat, GoBinarySelectedSlice, InspectGoBinaryInput,
+};
+use rea_domain::native::elf::InspectedArtifact;
+use rea_domain::providers::{GO_BINARY_PROVIDER, ProviderIdentity};
+use rea_native::GoBinaryProvider;
+use serde_json::json;
+
+fn valid_build_info() -> GoBuildInfo {
+    GoBuildInfo {
+        header_offset: 64,
+        encoding: GoBuildInfoEncoding::Inline,
+        go_version: Some("go1.26.0".to_owned()),
+        go_version_bytes_base64: "Z28xLjI2LjA=".to_owned(),
+        module_text: Some(String::new()),
+        module_bytes_base64: String::new(),
+        version_location: GoStringLocation {
+            offset: 128,
+            bytes: 8,
+        },
+        module_location: GoStringLocation {
+            offset: 256,
+            bytes: 0,
+        },
+        module: GoModuleMetadata {
+            path: None,
+            main: None,
+            dependencies: vec![],
+            settings: vec![],
+            unparsed_lines: vec![],
+            unparsed_line_bytes_base64: vec![],
+            complete: true,
+        },
+    }
+}
+
+fn report(path: &str) -> GoBinary {
+    GoBinary {
+        artifact: InspectedArtifact {
+            path: path.to_owned(),
+            sha256: rea_domain::digest::Sha256Digest::of(b"go executable"),
+            bytes: 1024,
+        },
+        format: GoBinaryFormat::Elf,
+        architecture: "amd64".to_owned(),
+        bits: 64,
+        byte_order: GoBinaryByteOrder::Little,
+        selected_slice: None,
+        build_info: None,
+        limitations: vec!["Build information unavailable.".to_owned()],
+    }
+}
+
+struct FakeProvider {
+    report: GoBinary,
+    calls: Cell<usize>,
+    cancel_on_inspect: bool,
+}
+
+impl GoBinaryPort for &FakeProvider {
+    fn identity(&self) -> ProviderIdentity {
+        GO_BINARY_PROVIDER
+    }
+
+    fn inspect(
+        &self,
+        _input: &InspectGoBinaryInput,
+        signal: &CancellationSignal,
+    ) -> Result<GoBinary, AnalysisError> {
+        self.calls.set(self.calls.get() + 1);
+        if self.cancel_on_inspect {
+            signal.cancel();
+        }
+        Ok(self.report.clone())
+    }
+}
+
+#[test]
+fn validates_raw_arguments_and_absolute_paths_before_provider_calls() {
+    let fake = FakeProvider {
+        report: report("/tmp/go-program"),
+        calls: Cell::new(0),
+        cancel_on_inspect: false,
+    };
+    let service = GoBinaryService::new(&fake);
+    for raw in [
+        json!({"path": "relative"}),
+        json!({"path": "/tmp/go-program", "architecture": "mips"}),
+        json!({"path": "/tmp/go-program", "detail": "summary"}),
+    ] {
+        assert!(
+            service
+                .inspect(Some(&raw), &CancellationSignal::new())
+                .is_err()
+        );
+    }
+    assert_eq!(fake.calls.get(), 0);
+
+    let cancelled = CancellationSignal::new();
+    cancelled.cancel();
+    let error = service
+        .inspect(Some(&json!({"path": "/tmp/go-program"})), &cancelled)
+        .unwrap_err();
+    assert!(matches!(error.kind(), AnalysisErrorKind::Cancelled(_)));
+    assert_eq!(fake.calls.get(), 0);
+}
+
+#[test]
+fn records_artifact_bound_evidence_with_provider_identity_and_go_architecture() {
+    let mut observed = report("/tmp/go-program");
+    observed.build_info = Some(valid_build_info());
+    let fake = FakeProvider {
+        report: observed,
+        calls: Cell::new(0),
+        cancel_on_inspect: false,
+    };
+    let evidence = GoBinaryService::new(&fake)
+        .inspect(
+            Some(&json!({"path": "/tmp/go-program"})),
+            &CancellationSignal::new(),
+        )
+        .unwrap();
+
+    evidence.verify().unwrap();
+    assert_eq!(evidence.operation, "inspect_go_binary");
+    assert_eq!(evidence.provider.id, GO_BINARY_PROVIDER.id);
+    assert_eq!(
+        serde_json::to_value(evidence.subject.as_ref().unwrap().format).unwrap(),
+        "elf"
+    );
+    assert_eq!(
+        evidence.subject.as_ref().unwrap().architecture,
+        Some(rea_domain::evidence::BinaryArchitecture::X86_64)
+    );
+    assert_eq!(
+        evidence.locations,
+        vec![
+            rea_domain::evidence::EvidenceLocation::ArtifactPath {
+                path: "/tmp/go-program".to_owned()
+            },
+            rea_domain::evidence::EvidenceLocation::FileOffsetRange { start: 64, end: 96 },
+        ]
+    );
+}
+
+#[test]
+fn rejects_artifact_path_changes_and_inconsistent_go_metadata_before_evidence() {
+    let path = "/tmp/go-program";
+    let mut malformed = report(path);
+    malformed.artifact.path = "/tmp/other".to_owned();
+    assert!(matches!(
+        run_with_report(malformed).unwrap_err().kind(),
+        AnalysisErrorKind::Output(_)
+    ));
+
+    let mut malformed = report(path);
+    let mut info = valid_build_info();
+    info.header_offset = 1000;
+    malformed.build_info = Some(info);
+    assert!(matches!(
+        run_with_report(malformed).unwrap_err().kind(),
+        AnalysisErrorKind::Output(_)
+    ));
+
+    let mut malformed = report(path);
+    let mut info = valid_build_info();
+    info.go_version_bytes_base64 = "not-base64".to_owned();
+    malformed.build_info = Some(info);
+    assert!(matches!(
+        run_with_report(malformed).unwrap_err().kind(),
+        AnalysisErrorKind::Output(_)
+    ));
+
+    let mut malformed = report(path);
+    let mut info = valid_build_info();
+    info.module.path = Some("provider-invented-module".to_owned());
+    malformed.build_info = Some(info);
+    assert!(matches!(
+        run_with_report(malformed).unwrap_err().kind(),
+        AnalysisErrorKind::Output(_)
+    ));
+}
+
+fn run_with_report(report: GoBinary) -> Result<Evidence, AnalysisError> {
+    let fake = FakeProvider {
+        report,
+        calls: Cell::new(0),
+        cancel_on_inspect: false,
+    };
+    GoBinaryService::new(&fake).inspect(
+        Some(&json!({"path": "/tmp/go-program"})),
+        &CancellationSignal::new(),
+    )
+}
+
+#[test]
+fn accepts_a_validated_universal_slice_and_records_universal_subject_format() {
+    let mut observed = report("/tmp/go-program");
+    observed.format = GoBinaryFormat::Macho;
+    observed.selected_slice = Some(GoBinarySelectedSlice {
+        kind: "macho-selected-image-v1".to_owned(),
+        container: "fat".to_owned(),
+        offset: 64,
+        byte_length: 128,
+        cpu_type: 0x0100_0007,
+        cpu_subtype: 3,
+        container_table_sha256: "a".repeat(64),
+    });
+    let fake = FakeProvider {
+        report: observed,
+        calls: Cell::new(0),
+        cancel_on_inspect: false,
+    };
+    let evidence = GoBinaryService::new(&fake)
+        .inspect(
+            Some(&json!({"path": "/tmp/go-program", "architecture": "x86_64"})),
+            &CancellationSignal::new(),
+        )
+        .unwrap();
+
+    evidence.verify().unwrap();
+    assert_eq!(
+        serde_json::to_value(evidence.subject.as_ref().unwrap().format).unwrap(),
+        "mach-o-universal"
+    );
+
+    let mut malformed = report("/tmp/go-program");
+    malformed.format = GoBinaryFormat::Macho;
+    malformed.selected_slice = Some(GoBinarySelectedSlice {
+        kind: "macho-selected-image-v1".to_owned(),
+        container: "fat".to_owned(),
+        offset: 64,
+        byte_length: 128,
+        cpu_type: 0x0100_0007,
+        cpu_subtype: 3,
+        container_table_sha256: "a".repeat(64),
+    });
+    malformed.architecture = "arm64".to_owned();
+    assert!(matches!(
+        run_with_input(
+            malformed,
+            json!({"path": "/tmp/go-program", "architecture": "x86_64"})
+        )
+        .unwrap_err()
+        .kind(),
+        AnalysisErrorKind::Output(_)
+    ));
+}
+
+#[test]
+fn rejects_selected_slice_ranges_and_container_digests_outside_the_contract() {
+    let mut malformed = report("/tmp/go-program");
+    malformed.format = GoBinaryFormat::Macho;
+    malformed.selected_slice = Some(GoBinarySelectedSlice {
+        kind: "macho-selected-image-v1".to_owned(),
+        container: "fat".to_owned(),
+        offset: 1000,
+        byte_length: 64,
+        cpu_type: 0x0100_0007,
+        cpu_subtype: 3,
+        container_table_sha256: "A".repeat(64),
+    });
+    assert!(matches!(
+        run_with_input(
+            malformed,
+            json!({"path": "/tmp/go-program", "architecture": "x86_64"})
+        )
+        .unwrap_err()
+        .kind(),
+        AnalysisErrorKind::Output(_)
+    ));
+}
+
+fn run_with_input(report: GoBinary, input: serde_json::Value) -> Result<Evidence, AnalysisError> {
+    let fake = FakeProvider {
+        report,
+        calls: Cell::new(0),
+        cancel_on_inspect: false,
+    };
+    GoBinaryService::new(&fake).inspect(Some(&input), &CancellationSignal::new())
+}
+
+#[test]
+fn preserves_completed_evidence_when_cancellation_arrives_after_provider_output() {
+    let fake = FakeProvider {
+        report: report("/tmp/go-program"),
+        calls: Cell::new(0),
+        cancel_on_inspect: true,
+    };
+    let error = GoBinaryService::new(&fake)
+        .inspect(
+            Some(&json!({"path": "/tmp/go-program"})),
+            &CancellationSignal::new(),
+        )
+        .unwrap_err();
+    assert!(matches!(error.kind(), AnalysisErrorKind::Cancelled(_)));
+    let partial = error.partial_observation().unwrap().clone();
+    assert_eq!(partial["operation"], "inspect_go_binary");
+    assert_eq!(
+        partial["normalized_result"]["artifact"]["path"],
+        "/tmp/go-program"
+    );
+    assert_eq!(fake.calls.get(), 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn inspects_a_real_temporary_elf_artifact_without_modifying_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("real-elf");
+    fs::copy(std::env::current_exe().unwrap(), &path).unwrap();
+    let original_bytes = fs::read(&path).unwrap();
+    let path_text = path.to_str().unwrap();
+
+    let evidence = GoBinaryService::new(GoBinaryProvider)
+        .inspect(
+            Some(&json!({"path": path_text})),
+            &CancellationSignal::new(),
+        )
+        .unwrap();
+
+    evidence.verify().unwrap();
+    assert_eq!(evidence.subject.as_ref().unwrap().local_path, path_text);
+    assert_eq!(
+        evidence.subject.as_ref().unwrap().digest.sha256,
+        rea_domain::digest::Sha256Digest::of(&original_bytes)
+    );
+    assert_eq!(evidence.normalized_result["format"], "elf");
+    assert_eq!(fs::read(path).unwrap(), original_bytes);
+}

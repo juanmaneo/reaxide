@@ -96,9 +96,7 @@ fn map_pe_failure(failure: PeHardeningFailure) -> GoBuildInfoFailure {
         PeHardeningFailure::Unmapped(message) | PeHardeningFailure::Ambiguous(message) => {
             GoBuildInfoFailure::Malformed(message)
         }
-        PeHardeningFailure::Cancelled => GoBuildInfoFailure::ResourceLimit(
-            "PE Go build-info inspection was cancelled".to_owned(),
-        ),
+        PeHardeningFailure::Cancelled => GoBuildInfoFailure::Cancelled,
     }
 }
 

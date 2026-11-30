@@ -34,6 +34,8 @@ pub enum Command {
     InspectByteEntropy(InspectByteEntropyArguments),
     /// Inspect Erlang BEAM atoms, exports, imports and Code header without executing bytecode
     InspectErlangBeam(InspectErlangBeamArguments),
+    /// Inspect embedded Go compiler and module build information
+    InspectGoBinary(InspectGoBinaryArguments),
     /// Serve the ported tools over MCP on stdin and stdout
     Mcp,
 }
@@ -108,6 +110,16 @@ pub struct InspectErlangBeamArguments {
     /// without partial success
     #[arg(long)]
     pub max_atoms: Option<String>,
+}
+
+/// Arguments of `inspect-go-binary`.
+#[derive(Debug, Args)]
+pub struct InspectGoBinaryArguments {
+    /// Local ELF, PE, thin Mach-O or universal Mach-O image
+    pub path: String,
+    /// CPU family of the slice to read from a universal Mach-O
+    #[arg(long)]
+    pub architecture: Option<String>,
 }
 
 /// Output formats ported so far.

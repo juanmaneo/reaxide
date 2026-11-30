@@ -200,6 +200,7 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
             "inspect_elf_notes",
             "inspect_kernel_module",
             "inspect_binary_hardening",
+            "inspect_go_binary",
         ]
     );
     for tool in tools {
@@ -218,10 +219,12 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
         assert_eq!(schema["additionalProperties"], false);
         assert_eq!(schema["properties"]["path"]["minLength"], 1);
         assert_eq!(schema["properties"]["path"]["pattern"], "^[^\\x00]*$");
-        assert_eq!(
-            schema["properties"]["max_file_bytes"]["default"],
-            67_108_864
-        );
+        if tool["name"] != "inspect_go_binary" {
+            assert_eq!(
+                schema["properties"]["max_file_bytes"]["default"],
+                67_108_864
+            );
+        }
     }
     assert_eq!(tools[0]["title"], "Inspect Elf Notes");
     assert_eq!(
@@ -241,6 +244,16 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
     assert!(
         tools[2]["inputSchema"]["properties"]
             .get("max_entries")
+            .is_none()
+    );
+    assert_eq!(tools[3]["title"], "Inspect Go Binary");
+    assert_eq!(
+        tools[3]["inputSchema"]["properties"]["architecture"]["enum"],
+        json!(["x86", "x86_64", "arm", "arm64"])
+    );
+    assert!(
+        tools[3]["inputSchema"]["properties"]
+            .get("max_file_bytes")
             .is_none()
     );
 }
@@ -270,6 +283,27 @@ fn tools_call_returns_binary_hardening_evidence_inline() {
             .len(),
         10
     );
+    let evidence: Evidence = serde_json::from_value(structured.clone()).unwrap();
+    evidence.verify().unwrap();
+}
+
+#[test]
+fn tools_call_inspects_go_binary_and_returns_artifact_bound_evidence() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("go-candidate");
+    std::fs::copy(std::env::current_exe().unwrap(), &path).unwrap();
+
+    let response = exchange_one(call(
+        4,
+        "inspect_go_binary",
+        json!({"path": path.to_str().unwrap()}),
+    ));
+
+    let result = result_of(&response);
+    assert!(result.get("isError").is_none(), "{result}");
+    let structured = &result["structuredContent"];
+    assert_eq!(structured["operation"], "inspect_go_binary");
+    assert_eq!(structured["normalized_result"]["format"], "elf");
     let evidence: Evidence = serde_json::from_value(structured.clone()).unwrap();
     evidence.verify().unwrap();
 }

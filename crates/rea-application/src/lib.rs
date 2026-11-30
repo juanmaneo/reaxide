@@ -5,3 +5,4 @@
 pub mod binary_diagnostics;
 pub mod erlang;
 pub mod evidence;
+pub mod go;

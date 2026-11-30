@@ -10,6 +10,9 @@ use crate::go::GoBuildInfo;
 use crate::input::InputObject;
 use crate::native::elf::InspectedArtifact;
 
+/// Hard ceiling on the stable input read for `inspect_go_binary` (256 MiB).
+pub const MAX_INSPECT_GO_BINARY_FILE_BYTES: u64 = 256 * 1024 * 1024;
+
 /// A caller-selected architecture for a universal Mach-O image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -104,6 +107,26 @@ pub enum GoBinaryByteOrder {
     Big,
 }
 
+/// Identity of the one slice selected from a universal Mach-O container.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoBinarySelectedSlice {
+    /// Selection contract version.
+    pub kind: String,
+    /// Container format, currently always `fat`.
+    pub container: String,
+    /// Selected slice's byte offset in the original artifact.
+    pub offset: usize,
+    /// Selected slice length in bytes.
+    pub byte_length: usize,
+    /// Raw Mach-O CPU type from the FAT table.
+    pub cpu_type: u32,
+    /// Raw Mach-O CPU subtype, including capability bits.
+    pub cpu_subtype: u32,
+    /// SHA-256 of the original artifact's FAT header and architecture table.
+    pub container_table_sha256: String,
+}
+
 /// Complete bounded Go build-information observation for one artifact.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -118,6 +141,9 @@ pub struct GoBinary {
     pub bits: u8,
     /// Image byte order.
     pub byte_order: GoBinaryByteOrder,
+    /// Selected universal Mach-O slice, omitted for thin images and other formats.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_slice: Option<GoBinarySelectedSlice>,
     /// Build information, or `None` when no recognized record was found.
     pub build_info: Option<GoBuildInfo>,
     /// Limits and unknowns that constrain interpretation.

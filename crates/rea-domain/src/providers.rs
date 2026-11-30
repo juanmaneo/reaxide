@@ -62,3 +62,10 @@ pub const ERLANG_BEAM_PROVIDER: ProviderIdentity = ProviderIdentity {
     name: "REA Erlang BEAM reader",
     version: "1",
 };
+
+/// Portable, execution-free Go compiler and module build-information decoding.
+pub const GO_BINARY_PROVIDER: ProviderIdentity = ProviderIdentity {
+    id: "rea-go-build-info",
+    name: "REA Go build-information reader",
+    version: "1",
+};

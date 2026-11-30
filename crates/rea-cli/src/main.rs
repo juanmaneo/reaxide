@@ -12,6 +12,7 @@ mod inspect_binary_hardening;
 mod inspect_byte_entropy;
 mod inspect_elf_notes;
 mod inspect_erlang_beam;
+mod inspect_go_binary;
 mod inspect_kernel_module;
 mod interrupt;
 mod mcp;
@@ -44,6 +45,7 @@ fn main() -> ExitCode {
         }
         Command::InspectByteEntropy(arguments) => inspect_byte_entropy::run(&arguments, controls),
         Command::InspectErlangBeam(arguments) => inspect_erlang_beam::run(&arguments, controls),
+        Command::InspectGoBinary(arguments) => inspect_go_binary::run(&arguments, controls),
         Command::Mcp => mcp::run(),
     };
     if controls.timings {
