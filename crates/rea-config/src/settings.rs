@@ -1,7 +1,6 @@
 //! Admission rules for individual settings. Each function parses one raw value
 //! and returns either the typed value or the constraint text that refuses it.
-//! The texts mirror upstream `src/config/*.ts`; PORTING.md lists the few that
-//! are ours.
+//! Keep user-visible constraint text aligned with upstream where behavior matches.
 
 use std::path::Path;
 use std::sync::LazyLock;

@@ -5,8 +5,7 @@
 //! admission and produce the same Evidence and error projection as the CLI.
 //!
 //! Upstream reference: `upstream:src/server/` (`EvidenceMcpServer`,
-//! `ToolResultDelivery`, `toolRegistrationOptions`). Divergences are recorded in
-//! `PORTING.md`.
+//! `ToolResultDelivery`, `toolRegistrationOptions`).
 
 mod framing;
 mod protocol;

@@ -33,9 +33,8 @@ Ported end to end:
 Shared foundations are in place: the analysis error contract, the Evidence
 envelope, canonical JSON digests (RFC 8785, verified against upstream output),
 bounded identity-checked file reads, typed input admission, and the CLI
-skeleton. `rea mcp` serves the ELF notes and kernel module tools over stdio; the remaining capabilities land in waves;
-[PORTING.md](PORTING.md) inventories every upstream area, its target crate,
-and its status.
+skeleton. `rea mcp` currently serves the ELF notes and kernel module tools over
+stdio.
 
 ## Quick start
 
@@ -119,8 +118,6 @@ are welcome; a human reviews and owns the final diff.
 
 | Document | Contents |
 | -------- | -------- |
-| [PORTING.md](PORTING.md) | The porting inventory: every upstream area, its target crate, status, wave order, and the per-capability checklist |
-
 | [AGENTS.md](AGENTS.md) | Repository rules for agents and contributors |
 | [docs/architecture.mermaid](docs/architecture.mermaid) | The crate composition diagram |
 | [docs/development-container.md](docs/development-container.md) | Rootless Podman environment for Rust development and running the frozen upstream oracle |
