@@ -12,6 +12,7 @@ pub mod digest;
 pub mod erlang;
 pub mod error;
 pub mod evidence;
+pub mod go;
 pub mod input;
 pub mod json;
 pub mod native;
