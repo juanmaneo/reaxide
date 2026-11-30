@@ -10,6 +10,7 @@ use rea_domain::digest::Sha256Digest;
 use rea_domain::native::elf::InspectedArtifact;
 use rea_domain::native::pe_load_config::InspectPeLoadConfigInput;
 use rea_native::pe::{PeLoadConfigFailure, parse_pe_load_config};
+use serde_json::{Value, json};
 
 fn parse_with(
     bytes: &[u8],
@@ -158,4 +159,149 @@ fn decodes_alignment_and_zero_dynamic_relocation_pointer_values() {
             .as_deref(),
         Some("0x0")
     );
+}
+
+#[test]
+fn rejects_numeric_load_config_fields_above_javascript_safe_integer_range() {
+    let mut bytes = fixture::image(64);
+    let count = 0x440 + 136;
+    let value = rea_domain::json::MAX_SAFE_INTEGER + 1;
+    bytes[count..count + 8].copy_from_slice(&value.to_le_bytes());
+
+    assert!(matches!(
+        parse_with(&bytes, 64),
+        Err(PeLoadConfigFailure::Malformed(message))
+            if message == "Load configuration guard_cf_function_count exceeds the safe integer range"
+    ));
+}
+
+/// PE/COFF specification offsets, independent from the parser's field table.
+const SPEC_FIELDS_32: &[(&str, usize, usize)] = &[
+    ("security_cookie", 60, 4),
+    ("se_handler_table", 64, 4),
+    ("se_handler_count", 68, 4),
+    ("guard_cf_check_function_pointer", 72, 4),
+    ("guard_cf_dispatch_function_pointer", 76, 4),
+    ("guard_cf_function_table", 80, 4),
+    ("guard_cf_function_count", 84, 4),
+    ("guard_flags", 88, 4),
+    ("guard_address_taken_iat_entry_table", 104, 4),
+    ("guard_address_taken_iat_entry_count", 108, 4),
+    ("guard_long_jump_target_table", 112, 4),
+    ("guard_long_jump_target_count", 116, 4),
+    ("dynamic_value_reloc_table", 120, 4),
+    ("chpe_metadata_pointer", 124, 4),
+    ("dynamic_value_reloc_table_offset", 136, 4),
+    ("dynamic_value_reloc_table_section", 140, 2),
+    ("guard_eh_continuation_table", 164, 4),
+    ("guard_eh_continuation_count", 168, 4),
+    ("guard_xfg_check_function_pointer", 172, 4),
+];
+const SPEC_FIELDS_64: &[(&str, usize, usize)] = &[
+    ("security_cookie", 88, 8),
+    ("se_handler_table", 96, 8),
+    ("se_handler_count", 104, 8),
+    ("guard_cf_check_function_pointer", 112, 8),
+    ("guard_cf_dispatch_function_pointer", 120, 8),
+    ("guard_cf_function_table", 128, 8),
+    ("guard_cf_function_count", 136, 8),
+    ("guard_flags", 144, 4),
+    ("guard_address_taken_iat_entry_table", 160, 8),
+    ("guard_address_taken_iat_entry_count", 168, 8),
+    ("guard_long_jump_target_table", 176, 8),
+    ("guard_long_jump_target_count", 184, 8),
+    ("dynamic_value_reloc_table", 192, 8),
+    ("chpe_metadata_pointer", 200, 8),
+    ("dynamic_value_reloc_table_offset", 224, 4),
+    ("dynamic_value_reloc_table_section", 228, 2),
+    ("guard_eh_continuation_table", 264, 8),
+    ("guard_eh_continuation_count", 272, 8),
+    ("guard_xfg_check_function_pointer", 280, 8),
+];
+
+fn field_sentinel(name: &str, index: usize, width: usize) -> u64 {
+    if name == "guard_flags" {
+        0
+    } else if width == 8 {
+        0x0102_0304_0500 + index as u64
+    } else if width == 4 {
+        0x0102_0300 + index as u64
+    } else {
+        0x1200 + index as u64
+    }
+}
+
+fn write_field(bytes: &mut [u8], offset: usize, width: usize, value: u64) {
+    let encoded = value.to_le_bytes();
+    bytes[offset..offset + width].copy_from_slice(&encoded[..width]);
+}
+
+fn expected_field(name: &str, value: u64) -> Value {
+    if name == "guard_flags" {
+        json!({
+            "raw": value,
+            "flags": [],
+            "unrecognized": 0,
+            "cf_function_table_stride": 4
+        })
+    } else if name.ends_with("_count")
+        || name == "dynamic_value_reloc_table_offset"
+        || name == "dynamic_value_reloc_table_section"
+    {
+        json!(value)
+    } else if name == "dynamic_value_reloc_table" || name == "chpe_metadata_pointer" {
+        json!(format!("0x{value:x}"))
+    } else {
+        json!({
+            "va": format!("0x{value:x}"),
+            "rva": null,
+            "file_offset": null,
+            "section": null
+        })
+    }
+}
+
+#[test]
+fn exposes_spec_fields_exactly_when_the_declared_size_covers_them() {
+    for (bits, fields, known_size) in [(32, SPEC_FIELDS_32, 192), (64, SPEC_FIELDS_64, 320)] {
+        for &(name, offset, width) in fields {
+            let end = offset + width;
+            for size in [end - 1, end] {
+                let mut bytes = fixture::image(bits);
+                bytes[0x440..0x440 + known_size].fill(0);
+                write_field(&mut bytes, 0x440, 4, size as u64);
+                for (field_index, &(field_name, field_offset, field_width)) in
+                    fields.iter().enumerate()
+                {
+                    let value = field_sentinel(field_name, field_index, field_width);
+                    write_field(&mut bytes, 0x440 + field_offset, field_width, value);
+                }
+
+                let report = parse_with(&bytes, 64).unwrap();
+                let config = serde_json::to_value(report.load_config.unwrap()).unwrap();
+                for (field_index, &(field_name, field_offset, field_width)) in
+                    fields.iter().enumerate()
+                {
+                    let covered = field_offset + field_width <= size
+                        && !(bits == 64 && field_name.starts_with("se_handler"));
+                    let actual = &config[field_name];
+                    assert_eq!(
+                        actual.is_null(),
+                        !covered,
+                        "PE{bits} {field_name} at Size {size} (checking {name})"
+                    );
+                    if covered {
+                        assert_eq!(
+                            actual,
+                            &expected_field(
+                                field_name,
+                                field_sentinel(field_name, field_index, field_width),
+                            ),
+                            "PE{bits} {field_name} at Size {size} (checking {name})"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

@@ -3,6 +3,7 @@
 //! Upstream reference: `upstream:src/native/pe/PeLoadConfigParser.ts`.
 
 use rea_domain::cancellation::CancellationSignal;
+use rea_domain::json::MAX_SAFE_INTEGER;
 use rea_domain::native::elf::InspectedArtifact;
 use rea_domain::native::pe_load_config::{
     InspectPeLoadConfigInput, PeGuardFlag, PeLoadConfig, PeLoadConfigDirectory,
@@ -311,7 +312,19 @@ fn read_load_config(
             .map(|value| locate(image, lookup, sections, value))
             .transpose()
     };
-    let number = |name| -> Result<Option<u64>, PeLoadConfigFailure> { field(name) };
+    let number = |name| -> Result<Option<u64>, PeLoadConfigFailure> {
+        field(name)?
+            .map(|value| {
+                if value > MAX_SAFE_INTEGER {
+                    return Err(malformed(format!(
+                        "Load configuration {} exceeds the safe integer range",
+                        name.label()
+                    )));
+                }
+                Ok(value)
+            })
+            .transpose()
+    };
     let raw = |name| -> Result<Option<String>, PeLoadConfigFailure> { Ok(field(name)?.map(hex)) };
     let raw_flags = field(Field::GuardFlags)?.map(|value| value as u32);
     let flags = raw_flags.map(guard_flag_record);
@@ -366,6 +379,32 @@ enum Field {
     EhContinuationTable,
     EhContinuationCount,
     XfgCheck,
+}
+
+impl Field {
+    fn label(self) -> &'static str {
+        match self {
+            Self::SecurityCookie => "security_cookie",
+            Self::SeHandlerTable => "se_handler_table",
+            Self::SeHandlerCount => "se_handler_count",
+            Self::GuardCfCheck => "guard_cf_check_function_pointer",
+            Self::GuardCfDispatch => "guard_cf_dispatch_function_pointer",
+            Self::GuardCfTable => "guard_cf_function_table",
+            Self::GuardCfCount => "guard_cf_function_count",
+            Self::GuardFlags => "guard_flags",
+            Self::AddressTakenIatTable => "guard_address_taken_iat_entry_table",
+            Self::AddressTakenIatCount => "guard_address_taken_iat_entry_count",
+            Self::LongJumpTable => "guard_long_jump_target_table",
+            Self::LongJumpCount => "guard_long_jump_target_count",
+            Self::DynamicRelocTable => "dynamic_value_reloc_table",
+            Self::ChpeMetadata => "chpe_metadata_pointer",
+            Self::DynamicRelocOffset => "dynamic_value_reloc_table_offset",
+            Self::DynamicRelocSection => "dynamic_value_reloc_table_section",
+            Self::EhContinuationTable => "guard_eh_continuation_table",
+            Self::EhContinuationCount => "guard_eh_continuation_count",
+            Self::XfgCheck => "guard_xfg_check_function_pointer",
+        }
+    }
 }
 
 fn field_layout(bits: u8, field: Field) -> (usize, usize) {
