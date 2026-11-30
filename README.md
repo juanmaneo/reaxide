@@ -69,10 +69,11 @@ yet; when they are, they will run it inside a container, never on the host.
 
 ## Design
 
-- **Rust first.** No Node.js anywhere: not as a runtime, not as a helper
-  process, not as optional native bindings. Code that must run inside a
-  foreign host (Ghidra and JADX scripts, debugger plugins) stays in that host's
-  language and stays minimal.
+- **Rust first.** The shipped runtime has no Node.js dependency or helper
+  process. Node.js exists only in the isolated development image to run frozen
+  upstream tests as a behavioral oracle; it is never used by `reaxide`. Code
+  that must run inside a foreign host (Ghidra and JADX scripts, debugger
+  plugins) stays in that host's language and stays minimal.
 - **Local only.** Analysis runs on your machine. Caller-selected inputs and
   evidence are preserved; transport credentials are redacted.
 - **Evidence over answers.** Observations, derivations, inferences, and
@@ -119,9 +120,10 @@ are welcome; a human reviews and owns the final diff.
 | Document | Contents |
 | -------- | -------- |
 | [PORTING.md](PORTING.md) | The porting inventory: every upstream area, its target crate, status, wave order, and the per-capability checklist |
-| [LEARNING.md](LEARNING.md) | Maintainer decisions and their consequences |
+
 | [AGENTS.md](AGENTS.md) | Repository rules for agents and contributors |
 | [docs/architecture.mermaid](docs/architecture.mermaid) | The crate composition diagram |
+| [docs/development-container.md](docs/development-container.md) | Rootless Podman environment for Rust development and running the frozen upstream oracle |
 | [upstream REA docs](https://github.com/morluto/rea/tree/main/docs) | The behavioral reference for each capability |
 
 ## License

@@ -1,6 +1,6 @@
 # Porting inventory
 
-`reaxide` ports [REA](https://github.com/morluto/rea) capability by capability. This file is the map: what upstream contains, where each part lands in the Cargo workspace, what is ported, and in what order the rest should follow. Rules for porting are in [AGENTS.md](AGENTS.md); maintainer decisions are in [LEARNING.md](LEARNING.md); the crate composition is in [docs/architecture.mermaid](docs/architecture.mermaid).
+`reaxide` ports [REA](https://github.com/morluto/rea) capability by capability. This file is the map: what upstream contains, where each part lands in the Cargo workspace, what is ported, and in what order the rest should follow. Rules for porting are in [AGENTS.md](AGENTS.md); maintainer decisions are in [.STATUS.md](.STATUS.md); the crate composition is in [docs/architecture.mermaid](docs/architecture.mermaid).
 
 Sizes are non-test / test TypeScript lines under `upstream:src` at the mirrored commit (`git rev-parse refs/heads/upstream`). Upstream also has about 21 MB of fixtures and acceptance tests under `upstream:tests/`. The whole port is a multi-session effort; do not read the table as a schedule.
 
@@ -132,12 +132,12 @@ Foreign-host code under `upstream:bridge/` stays in its host's language. Invento
 
 ## Scope decisions
 
-Recorded in [LEARNING.md](LEARNING.md). Summary of what each one changes here:
+Recorded in [.STATUS.md](.STATUS.md). Summary of what each one changes here:
 
 | Item                          | Decision                                                | Consequence                                                                                   |
 | ----------------------------- | ------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | Host platform                 | Linux and FreeBSD. macOS and Windows hosts are a non-goal. | Not ported: the Windows native addon (`upstream:native/windows`), `src/windows`, the Windows branches of Ghidra/IDA/process/filesystem code, the macOS native-UI provider (`src/native/NativeMacOSProvider.ts`, Swift `bridge/native/*.swift`), and the Swift process-token reader (`bridge/process`). `observe-native-ui`, `trace-native-ui-action`, and `capture-native-ui-scenario` are macOS-only upstream, so they are dropped unless a Linux/FreeBSD backend is requested. Kept: desktop inspection (`src/desktop`: X11, apt, dpkg, dconf; Linux-specific upstream, a FreeBSD `pkg` backend is open), Hopper (upstream supports Linux; FreeBSD unverified), the LLDB tracer (Python), and static PE/Mach-O/Apple format readers. |
-| Node.js                       | Gone entirely, including optional bindings.             | Every Node-backed upstream component is reimplemented in Rust.                                |
+| Node.js                       | Absent from the shipped Rust product.                    | Node exists only in the isolated development image to run frozen upstream tests as the behavioral oracle; the application never invokes it. |
 | JavaScript source-map codec   | Port to Rust.                                           | Replaces the owned Node codec child. Port `SourceMapFormat`, `TraceSourceMap`, and their tests with the existing limits. No Rust source-map crate is in the offline cache, so the decoder is written in-repo or a crate is justified when added. |
 | Frida                         | Port to Rust; FFI only if very limited.                 | One small FFI crate owns every `unsafe` block; other crates stay `unsafe_code = deny`.        |
 | Target execution / injection / mutation | Run in containers built from a repo Containerfile; network off by default. | A container runner owns the target's lifecycle (likely beside `rea-process`). The Containerfile must build unchanged with Docker, Podman, and Buildah. The engine is bring-your-own. |
