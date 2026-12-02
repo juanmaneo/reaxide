@@ -212,6 +212,7 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
             "inspect_pe_imports",
             "inspect_pe_load_config",
             "inspect_go_binary",
+            "inspect_rust_binary",
         ]
     );
     for tool in tools {
@@ -232,7 +233,12 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
         assert_eq!(schema["properties"]["path"]["pattern"], "^[^\\x00]*$");
         if !matches!(
             tool["name"].as_str(),
-            Some("inspect_apple_ips" | "inspect_go_binary" | "inspect_byte_entropy")
+            Some(
+                "inspect_apple_ips"
+                    | "inspect_go_binary"
+                    | "inspect_rust_binary"
+                    | "inspect_byte_entropy"
+            )
         ) {
             assert_eq!(
                 schema["properties"]["max_file_bytes"]["default"],
@@ -250,6 +256,13 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
         tools[1]["inputSchema"]["properties"]["max_file_bytes"]["minimum"],
         2
     );
+    assert_eq!(tools[9]["title"], "Inspect Rust Binary");
+    assert_eq!(
+        tools[9]["inputSchema"]["properties"]["architecture"]["enum"],
+        json!(["x86", "x86_64", "arm", "arm64"])
+    );
+    assert!(tools[9]["inputSchema"]["properties"]["detail"].is_null());
+    assert!(tools[9]["inputSchema"]["properties"]["view"].is_null());
     assert_eq!(
         tools[1]["inputSchema"]["properties"]["max_threads"]["default"],
         256
@@ -435,6 +448,28 @@ fn tools_call_inspects_go_binary_and_returns_artifact_bound_evidence() {
     assert!(result.get("isError").is_none(), "{result}");
     let structured = &result["structuredContent"];
     assert_eq!(structured["operation"], "inspect_go_binary");
+    assert_eq!(structured["normalized_result"]["format"], "elf");
+    let evidence: Evidence = serde_json::from_value(structured.clone()).unwrap();
+    evidence.verify().unwrap();
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[test]
+fn tools_call_inspects_rust_binary_and_returns_artifact_bound_evidence() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("rust-candidate");
+    std::fs::copy(std::env::current_exe().unwrap(), &path).unwrap();
+
+    let response = exchange_one(call(
+        5,
+        "inspect_rust_binary",
+        json!({"path": path.to_str().unwrap()}),
+    ));
+
+    let result = result_of(&response);
+    assert!(result.get("isError").is_none(), "{result}");
+    let structured = &result["structuredContent"];
+    assert_eq!(structured["operation"], "inspect_rust_binary");
     assert_eq!(structured["normalized_result"]["format"], "elf");
     let evidence: Evidence = serde_json::from_value(structured.clone()).unwrap();
     evidence.verify().unwrap();
@@ -646,12 +681,18 @@ fn tools_call_refuses_summary_detail_until_retention_is_ported() {
         "inspect_pe_load_config",
         json!({"path": path.to_str().unwrap(), "detail": "summary"}),
     ));
+    let rust_binary = exchange_one(call(
+        18,
+        "inspect_rust_binary",
+        json!({"path": path.to_str().unwrap(), "detail": "summary"}),
+    ));
 
     for (response, operation) in [
         (&entropy, "inspect_byte_entropy"),
         (&beam, "inspect_erlang_beam"),
         (&pe_imports, "inspect_pe_imports"),
         (&pe_load_config, "inspect_pe_load_config"),
+        (&rust_binary, "inspect_rust_binary"),
     ] {
         let result = result_of(response);
         assert_eq!(result["isError"], true, "{result}");

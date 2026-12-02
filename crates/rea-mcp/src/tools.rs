@@ -13,6 +13,7 @@ use rea_application::binary_diagnostics::{
 };
 use rea_application::erlang::beam::BeamService;
 use rea_application::go::binary::GoBinaryService;
+use rea_application::rust::binary::RustBinaryService;
 use rea_domain::cancellation::CancellationSignal;
 use rea_domain::erlang::beam::{
     DEFAULT_INSPECT_ERLANG_BEAM_ATOMS, DEFAULT_INSPECT_ERLANG_BEAM_CHUNKS,
@@ -55,6 +56,7 @@ use rea_domain::native::pe_load_config::{
     MAX_INSPECT_PE_LOAD_CONFIG_CALLBACKS, MAX_INSPECT_PE_LOAD_CONFIG_FILE_BYTES,
 };
 use rea_native::GoBinaryProvider;
+use rea_native::RustBinaryProvider;
 use rea_native::apple_ips::AppleIpsProvider;
 use rea_native::byte_entropy::ByteEntropyProvider;
 use rea_native::elf::{BinaryHardeningProvider, ElfNotesProvider, KernelModuleProvider};
@@ -86,7 +88,7 @@ struct Tool {
 
 const FILE_BYTES_DESCRIPTION: &str = "Maximum stable artifact bytes to read (default 64 MiB)";
 
-const TOOLS: [Tool; 9] = [
+const TOOLS: [Tool; 10] = [
     Tool {
         name: "inspect_elf_notes",
         description: "Inspect one explicit local ELF32/ELF64 image's PT_NOTE program headers and SHT_NOTE sections without executing it or opening a disassembler. Returns note-table file ranges, owners, types, descriptor SHA-256 and hex previews, plus GNU build-id, ABI-tag and gold-version fields and Linux CORE process, mapping, signal, and auxv notes when those descriptors match. A missing table is observed absence of those declarations, not proof the image never carried notes in another container. Reads a stable regular file; malformed ELF headers, truncated notes and exhausted budgets return no partial success. Portable on supported Node hosts; no debug package or catalog is required.",
@@ -363,6 +365,14 @@ const TOOLS: [Tool; 9] = [
         architecture: true,
         run: run_go_binary,
     },
+    Tool {
+        name: "inspect_rust_binary",
+        description: "Inspect cargo-auditable dependency metadata and inferred rustc commit paths in one explicit local ELF, PE, thin Mach-O or caller-selected universal Mach-O slice. Reads a stable artifact without executing it, opening a disassembler, writing temporary files or accessing the network. Returns the original artifact identity and file-relative metadata ranges; a missing dependency section is not proof that the binary has no dependencies. This adapter currently accepts path and architecture only.",
+        path_description: "Absolute filesystem path to a Rust executable or library",
+        integers: &[],
+        architecture: true,
+        run: run_rust_binary,
+    },
 ];
 
 fn run_elf_notes(
@@ -426,6 +436,13 @@ fn run_go_binary(
     signal: &CancellationSignal,
 ) -> Result<Evidence, AnalysisError> {
     GoBinaryService::new(GoBinaryProvider).inspect(arguments, signal)
+}
+
+fn run_rust_binary(
+    arguments: Option<&Value>,
+    signal: &CancellationSignal,
+) -> Result<Evidence, AnalysisError> {
+    RustBinaryService::new(RustBinaryProvider).inspect(arguments, signal)
 }
 
 /// The `tools/list` entries, in catalog order.
