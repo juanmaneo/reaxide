@@ -100,7 +100,7 @@ impl RustBinaryProvider {
             MAX_INSPECT_RUST_BINARY_FILE_BYTES,
             signal,
         )
-        .map_err(|failure| read_failure(failure, &subject, |message| file_size_failure(message)))?;
+        .map_err(|failure| read_failure(failure, &subject, file_size_failure))?;
         if signal.is_cancelled() {
             return Err(AnalysisError::cancelled(OPERATION));
         }
@@ -277,10 +277,11 @@ fn elf_facts(bytes: &[u8]) -> Result<ImageFacts, ReadFailure> {
             && !compressed
             && section.header.flags & ELF_SHF_ALLOC != 0
             && section.header.flags & (ELF_SHF_WRITE | ELF_SHF_EXECINSTR) == 0;
-        if read_only && size > 0 {
-            if let Some(range) = checked_range(bytes.len(), offset, size) {
-                read_only_ranges.push(range);
-            }
+        if read_only
+            && size > 0
+            && let Some(range) = checked_range(bytes.len(), offset, size)
+        {
+            read_only_ranges.push(range);
         }
         sections.push(ImageSection {
             name,
@@ -344,10 +345,8 @@ fn pe_facts(bytes: &[u8]) -> Result<ImageFacts, ReadFailure> {
             && section.characteristics & PE_SCN_MEM_READ != 0
             && section.characteristics & (PE_SCN_MEM_WRITE | PE_SCN_MEM_EXECUTE) == 0
             && section.characteristics & PE_SCN_CNT_INITIALIZED_DATA != 0;
-        if read_only {
-            if let Some(range) = range {
-                read_only_ranges.push(range);
-            }
+        if read_only && let Some(range) = range {
+            read_only_ranges.push(range);
         }
         let aligned_padding = image.file_alignment > 0
             && raw_size > 0
@@ -553,10 +552,8 @@ fn macho_facts(bytes: &[u8]) -> Result<ImageFacts, ReadFailure> {
                     && initprot & 1 != 0
                     && initprot & 2 == 0
                     && flags & MACHO_SECTION_READ_ONLY_EXCLUSIONS == 0;
-                if read_only {
-                    if let Some(range) = range {
-                        read_only_ranges.push(range);
-                    }
+                if read_only && let Some(range) = range {
+                    read_only_ranges.push(range);
                 }
                 let name = format!("{},{}", segname, sectname);
                 sections.push(ImageSection {
@@ -1239,15 +1236,15 @@ fn limitations(
     if metadata.is_none() {
         result.push(if facts.names_limitation.is_some() { "The presence of .dep-v0 could not be determined because section names are unavailable." } else { "No .dep-v0 section was found. Absence of .dep-v0 does not mean the binary has no dependencies." }.to_owned());
     }
-    if let Some(version) = metadata.and_then(|metadata| metadata.format_version) {
-        if ![0, 1, 8].contains(&version) {
-            let preceding = [0_u32, 1, 8]
-                .into_iter()
-                .filter(|known| *known < version)
-                .max()
-                .unwrap_or(0);
-            result.push(format!("cargo-auditable format revision {version} is unknown. Its schema directs readers to interpret it using the highest known preceding revision ({preceding}); this specific revision has not been independently verified."));
-        }
+    if let Some(version) = metadata.and_then(|metadata| metadata.format_version)
+        && ![0, 1, 8].contains(&version)
+    {
+        let preceding = [0_u32, 1, 8]
+            .into_iter()
+            .filter(|known| *known < version)
+            .max()
+            .unwrap_or(0);
+        result.push(format!("cargo-auditable format revision {version} is unknown. Its schema directs readers to interpret it using the highest known preceding revision ({preceding}); this specific revision has not been independently verified."));
     }
     if metadata.is_some_and(|metadata| {
         metadata
@@ -1440,7 +1437,8 @@ mod tests {
             let bytes = elf_section_fixture(ELF_SHT_PROGBITS, ELF_SHF_ALLOC, named);
             let facts = elf_facts(&bytes).unwrap();
             assert_eq!(facts.sections[2].name.as_deref(), expected_name);
-            assert_eq!(facts.read_only_ranges, [2048..2048 + rustc_path.len()]);
+            assert_eq!(facts.read_only_ranges.len(), 1);
+            assert_eq!(facts.read_only_ranges[0], 2048..2048 + rustc_path.len());
             assert_eq!(
                 rustc_commit(&bytes, &facts.read_only_ranges)
                     .unwrap()
@@ -1503,7 +1501,8 @@ mod tests {
         bytes[512..512 + rustc_path.len()].copy_from_slice(rustc_path);
         let facts = macho_facts(&bytes).unwrap();
         assert_eq!(facts.architecture, "arm64_32");
-        assert_eq!(facts.read_only_ranges, [512..512 + rustc_path.len()]);
+        assert_eq!(facts.read_only_ranges.len(), 1);
+        assert_eq!(facts.read_only_ranges[0], 512..512 + rustc_path.len());
         assert_eq!(
             rustc_commit(&bytes, &facts.read_only_ranges)
                 .unwrap()

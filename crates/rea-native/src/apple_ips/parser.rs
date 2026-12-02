@@ -1176,6 +1176,14 @@ fn classify(
         AppleIpsClassification::Classified { matches }
     }
 }
+
+fn field(name: &str, value: &str) -> AppleIpsClassificationField {
+    AppleIpsClassificationField {
+        name: name.into(),
+        value: value.into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -1256,12 +1264,5 @@ mod tests {
         let report = parse_report(&metadata, r#"{"threads":[],"usedImages":[]}"#)
             .expect("exactly 1024 unlisted keys are allowed");
         assert_eq!(report.metadata.unlisted_keys.len(), MAX_UNLISTED);
-    }
-}
-
-fn field(name: &str, value: &str) -> AppleIpsClassificationField {
-    AppleIpsClassificationField {
-        name: name.into(),
-        value: value.into(),
     }
 }
