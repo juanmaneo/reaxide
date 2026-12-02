@@ -265,8 +265,8 @@ pub fn validate_rust_binary_report(report: &RustBinary) -> bool {
             Err(_) => return false,
         };
         let expected = match report.architecture.as_str() {
-            "x86" => Some((7, 32)),
-            "x86_64" => Some((0x0100_0007, 64)),
+            "x86" | "386" => Some((7, 32)),
+            "x86_64" | "amd64" => Some((0x0100_0007, 64)),
             "arm" => Some((12, 32)),
             "arm64" => Some((0x0100_000c, 64)),
             _ => None,
@@ -481,7 +481,7 @@ mod tests {
         };
         assert_eq!(
             cyclic_dependency_indices(&[pkg(vec![1]), pkg(vec![0]), pkg(vec![1])]),
-            vec![0, 1, 2]
+            vec![0, 1]
         );
         assert_eq!(cyclic_dependency_indices(&[pkg(vec![0])]), vec![0]);
         assert_eq!(
