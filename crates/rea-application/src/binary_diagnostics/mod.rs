@@ -9,3 +9,4 @@ pub mod hardening;
 pub mod kernel_module;
 pub mod pe_imports;
 pub mod pe_load_config;
+pub mod pe_resources;

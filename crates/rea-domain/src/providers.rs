@@ -91,6 +91,13 @@ pub const PE_LOAD_CONFIG_PROVIDER: ProviderIdentity = ProviderIdentity {
     version: "1",
 };
 
+/// Portable, execution-free PE resource-tree decoding.
+pub const PE_RESOURCES_PROVIDER: ProviderIdentity = ProviderIdentity {
+    id: "rea-pe-resources",
+    name: "REA PE resource parser",
+    version: "1",
+};
+
 /// Portable, execution-free cargo-auditable Rust dependency metadata decoding.
 pub const RUST_BINARY_PROVIDER: ProviderIdentity = ProviderIdentity {
     id: "rust-auditable",

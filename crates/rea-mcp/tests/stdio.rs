@@ -15,6 +15,8 @@ mod beam_fixture;
 mod fixture;
 #[path = "../../rea-native/tests/pe_load_config/fixture.rs"]
 mod pe_load_config_fixture;
+#[path = "../../rea-native/tests/pe_resources/fixture.rs"]
+mod pe_resources_fixture;
 
 use std::io::Cursor;
 
@@ -211,6 +213,7 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
             "inspect_erlang_beam",
             "inspect_pe_imports",
             "inspect_pe_load_config",
+            "inspect_pe_resources",
             "inspect_go_binary",
             "inspect_rust_binary",
         ]
@@ -256,13 +259,15 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
         tools[1]["inputSchema"]["properties"]["max_file_bytes"]["minimum"],
         2
     );
-    assert_eq!(tools[9]["title"], "Inspect Rust Binary");
+    assert_eq!(tools[8]["title"], "Inspect Pe Resources");
+    assert_eq!(tools[9]["title"], "Inspect Go Binary");
+    assert_eq!(tools[10]["title"], "Inspect Rust Binary");
     assert_eq!(
-        tools[9]["inputSchema"]["properties"]["architecture"]["enum"],
+        tools[10]["inputSchema"]["properties"]["architecture"]["enum"],
         json!(["x86", "x86_64", "arm", "arm64"])
     );
-    assert!(tools[9]["inputSchema"]["properties"]["detail"].is_null());
-    assert!(tools[9]["inputSchema"]["properties"]["view"].is_null());
+    assert!(tools[10]["inputSchema"]["properties"]["detail"].is_null());
+    assert!(tools[10]["inputSchema"]["properties"]["view"].is_null());
     assert_eq!(
         tools[1]["inputSchema"]["properties"]["max_threads"]["default"],
         256
@@ -348,13 +353,42 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
             .get("detail")
             .is_none()
     );
-    assert_eq!(tools[8]["title"], "Inspect Go Binary");
     assert_eq!(
-        tools[8]["inputSchema"]["properties"]["architecture"]["enum"],
+        tools[8]["inputSchema"],
+        json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^[^\\x00]*$",
+                    "description": "Absolute filesystem path to a PE32/PE32+ image"
+                },
+                "max_file_bytes": {
+                    "type": "integer",
+                    "minimum": 64,
+                    "maximum": 536_870_912,
+                    "default": 67_108_864,
+                    "description": "Maximum stable artifact bytes to read (default 64 MiB)"
+                },
+                "max_entries": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65_536,
+                    "default": 16_384,
+                    "description": "Maximum resource directory entries to examine; exceeding the budget fails without partial success"
+                }
+            },
+            "required": ["path"],
+            "additionalProperties": false
+        })
+    );
+    assert_eq!(
+        tools[9]["inputSchema"]["properties"]["architecture"]["enum"],
         json!(["x86", "x86_64", "arm", "arm64"])
     );
     assert!(
-        tools[8]["inputSchema"]["properties"]
+        tools[9]["inputSchema"]["properties"]
             .get("max_file_bytes")
             .is_none()
     );
@@ -720,6 +754,62 @@ fn tools_call_returns_pe_load_config_evidence_inline() {
     assert_eq!(structured["normalized_result"]["examined_callbacks"], 3);
     let evidence: Evidence = serde_json::from_value(structured.clone()).unwrap();
     evidence.verify().unwrap();
+}
+
+#[test]
+fn tools_call_returns_pe_resources_evidence_inline_and_errors_as_tool_results() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("resources.exe");
+    let fixture = pe_resources_fixture::pe_resource_fixture(true, None);
+    std::fs::write(&path, fixture.bytes).unwrap();
+
+    let response = exchange_one(call(
+        21,
+        "inspect_pe_resources",
+        json!({"path": path.to_str().unwrap()}),
+    ));
+
+    let result = result_of(&response);
+    assert!(result.get("isError").is_none(), "{result}");
+    assert_eq!(
+        result["_meta"],
+        json!({"provenance": {"untrusted_content": true, "source": "analysis_target"}})
+    );
+    let structured = &result["structuredContent"];
+    assert_eq!(structured["operation"], "inspect_pe_resources");
+    assert_eq!(structured["parameters"]["max_file_bytes"], 67_108_864);
+    assert_eq!(structured["parameters"]["max_entries"], 16_384);
+    assert_eq!(structured["normalized_result"]["format"], "pe32-plus");
+    assert_eq!(
+        structured["normalized_result"]["resources"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    assert_eq!(
+        structured["normalized_result"]["coverage"]["status"],
+        "complete"
+    );
+    let inline: Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(inline, *structured);
+    let evidence: Evidence = serde_json::from_value(structured.clone()).unwrap();
+    evidence.verify().unwrap();
+
+    let invalid_path = directory.path().join("invalid.exe");
+    std::fs::write(&invalid_path, b"not a PE image").unwrap();
+    let failed = exchange_one(call(
+        22,
+        "inspect_pe_resources",
+        json!({"path": invalid_path.to_str().unwrap()}),
+    ));
+    let failed_result = result_of(&failed);
+    assert_eq!(failed_result["isError"], true, "{failed_result}");
+    assert_eq!(
+        failed_result["structuredContent"]["error"]["details"]["operation"],
+        "inspect_pe_resources"
+    );
 }
 
 #[test]
