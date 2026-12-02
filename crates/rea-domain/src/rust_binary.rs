@@ -318,10 +318,8 @@ pub fn validate_rust_binary_report(report: &RustBinary) -> bool {
             {
                 return false;
             }
-            if package.root {
-                if root.replace(index).is_some() {
-                    return false;
-                }
+            if package.root && root.replace(index).is_some() {
+                return false;
             }
             for &target in &package.dependencies {
                 if target >= metadata.packages.len() {

@@ -94,8 +94,8 @@ pub(crate) struct PeImage<'a> {
     dll_characteristics: u16,
     directories: Vec<PeDataDirectory>,
     pub(crate) sections: Vec<PeSection>,
-    pub(crate) mappings: Vec<Mapping>,
-    pub(crate) zero_fills: Vec<ZeroFill>,
+    pub(super) mappings: Vec<Mapping>,
+    pub(super) zero_fills: Vec<ZeroFill>,
 }
 
 #[derive(Debug, Clone, Copy)]

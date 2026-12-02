@@ -16,6 +16,8 @@ mod jvm_class_identity;
 mod macho_go_build_info;
 pub mod macho_hardening;
 pub mod pe;
+pub mod rust_binary;
 
 pub use go_binary_provider::GoBinaryProvider;
 pub use macho_go_build_info::parse_macho_go_build_info;
+pub use rust_binary::RustBinaryProvider;
