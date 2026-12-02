@@ -17,6 +17,7 @@ mod inspect_go_binary;
 mod inspect_kernel_module;
 mod inspect_pe_imports;
 mod inspect_pe_load_config;
+mod inspect_rust_binary;
 mod interrupt;
 mod mcp;
 mod output;
@@ -54,6 +55,7 @@ fn main() -> ExitCode {
         Command::InspectByteEntropy(arguments) => inspect_byte_entropy::run(&arguments, controls),
         Command::InspectErlangBeam(arguments) => inspect_erlang_beam::run(&arguments, controls),
         Command::InspectGoBinary(arguments) => inspect_go_binary::run(&arguments, controls),
+        Command::InspectRustBinary(arguments) => inspect_rust_binary::run(&arguments, controls),
         Command::Mcp => mcp::run(),
     };
     if controls.timings {

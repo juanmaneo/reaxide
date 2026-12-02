@@ -25,7 +25,7 @@ use serde_json::{Map, Value};
 
 use crate::artifact_read::{ReadSubject, invalid_format, read_failure};
 use crate::elf::read_elf_directory;
-use crate::go_binary_provider::select_native_image;
+use crate::go_binary_provider::select_native_image_for_operation;
 use crate::pe::{PeHardeningFailure, read_pe_image};
 
 const OPERATION: &str = "inspect_rust_binary";
@@ -110,7 +110,8 @@ impl RustBinaryProvider {
             rea_domain::rust_binary::RustBinaryArchitecture::Arm => GoBinaryArchitecture::Arm,
             rea_domain::rust_binary::RustBinaryArchitecture::Arm64 => GoBinaryArchitecture::Arm64,
         });
-        let selected = select_native_image(&snapshot.bytes, go_arch, &input.path)?;
+        let selected =
+            select_native_image_for_operation(&snapshot.bytes, go_arch, &input.path, OPERATION)?;
         let image = selected.bytes;
         let facts = image_facts(image).map_err(|failure| project_failure(failure, &input.path))?;
         let mut metadata = dependency_metadata(image, &facts)

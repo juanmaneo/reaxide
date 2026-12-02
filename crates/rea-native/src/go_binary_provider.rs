@@ -165,9 +165,18 @@ pub(crate) fn select_native_image<'a>(
     architecture: Option<GoBinaryArchitecture>,
     path: &str,
 ) -> Result<SelectedNativeImage<'a>, AnalysisError> {
+    select_native_image_for_operation(bytes, architecture, path, OPERATION)
+}
+
+pub(crate) fn select_native_image_for_operation<'a>(
+    bytes: &'a [u8],
+    architecture: Option<GoBinaryArchitecture>,
+    path: &str,
+    operation: &'static str,
+) -> Result<SelectedNativeImage<'a>, AnalysisError> {
     let Some(fat) = read_fat_container(bytes).map_err(|message| {
         invalid_format(
-            OPERATION,
+            operation,
             format!("Selected artifact {path}: {message}"),
             None,
         )
@@ -175,7 +184,7 @@ pub(crate) fn select_native_image<'a>(
     else {
         return match architecture {
             Some(architecture) => Err(AnalysisError::input(
-                OPERATION,
+                operation,
                 [InputIssue::new(["architecture"], InputIssueReason::InvalidValue)
                     .with_message(format!(
                         "architecture {} was selected, but the file is not a universal Mach-O; omit architecture.",
@@ -198,7 +207,7 @@ pub(crate) fn select_native_image<'a>(
         .join(", ");
     let Some(architecture) = architecture else {
         return Err(AnalysisError::input(
-            OPERATION,
+            operation,
             [
                 InputIssue::new(["architecture"], InputIssueReason::InvalidValue).with_message(
                     format!("Universal Mach-O holds {available}; select one architecture."),
@@ -213,7 +222,7 @@ pub(crate) fn select_native_image<'a>(
         .collect::<Vec<_>>();
     let Some(slice) = matches.first().copied() else {
         return Err(AnalysisError::input(
-            OPERATION,
+            operation,
             [
                 InputIssue::new(["architecture"], InputIssueReason::InvalidValue).with_message(
                     format!(
@@ -226,7 +235,7 @@ pub(crate) fn select_native_image<'a>(
     };
     if matches.len() > 1 {
         return Err(AnalysisError::input(
-            OPERATION,
+            operation,
             [InputIssue::new(["architecture"], InputIssueReason::InvalidValue).with_message(
                 format!(
                     "Universal Mach-O holds several {} slices ({available}); no slice was selected.",
@@ -239,17 +248,17 @@ pub(crate) fn select_native_image<'a>(
     let end = slice
         .offset
         .checked_add(slice.size)
-        .ok_or_else(|| invalid_format(OPERATION, "FAT slice range overflows".to_owned(), None))?;
+        .ok_or_else(|| invalid_format(operation, "FAT slice range overflows".to_owned(), None))?;
     let selected_bytes = bytes.get(slice.offset..end).ok_or_else(|| {
         invalid_format(
-            OPERATION,
+            operation,
             "FAT slice range extends beyond the file".to_owned(),
             None,
         )
     })?;
     let Some((cpu_type, cpu_subtype)) = thin_macho_identity(selected_bytes) else {
         return Err(invalid_format(
-            OPERATION,
+            operation,
             format!(
                 "FAT architecture {} has a truncated Mach-O identity",
                 slice.index
@@ -259,7 +268,7 @@ pub(crate) fn select_native_image<'a>(
     };
     if cpu_type != slice.cpu_type || cpu_subtype != slice.cpu_subtype {
         return Err(invalid_format(
-            OPERATION,
+            operation,
             format!(
                 "FAT architecture {} CPU type/subtype disagrees with its Mach-O header",
                 slice.index
