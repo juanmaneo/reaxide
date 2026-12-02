@@ -8,6 +8,7 @@
 
 mod arguments;
 mod evidence_command;
+mod inspect_apple_ips;
 mod inspect_binary_hardening;
 mod inspect_byte_entropy;
 mod inspect_elf_notes;
@@ -40,6 +41,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let controls = cli.output.controls();
     let code = match cli.command {
+        Command::InspectAppleIps(arguments) => inspect_apple_ips::run(&arguments, controls),
         Command::InspectElfNotes(arguments) => inspect_elf_notes::run(&arguments, controls),
         Command::InspectKernelModule(arguments) => inspect_kernel_module::run(&arguments, controls),
         Command::InspectPeImports(arguments) => inspect_pe_imports::run(&arguments, controls),

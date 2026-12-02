@@ -2,6 +2,7 @@
 //!
 //! Upstream reference: `upstream:src/application/binaryDiagnostics/`.
 
+pub mod apple_ips;
 pub mod byte_entropy;
 pub mod elf_notes;
 pub mod hardening;

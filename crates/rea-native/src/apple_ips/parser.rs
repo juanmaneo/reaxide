@@ -27,8 +27,11 @@ pub enum AppleIpsFailure {
     /// A fixed or caller-selected parser allowance was exceeded.
     #[error("{message}")]
     Limit {
+        /// Resource boundary that was exceeded.
         boundary: &'static str,
+        /// Maximum admitted value for the boundary.
         maximum: u64,
+        /// Upstream-compatible failure message.
         message: String,
     },
 }
@@ -98,13 +101,7 @@ impl Json {
             .map(|(key, _)| key.clone())
             .collect()
     }
-    fn array(&self) -> Option<&[Json]> {
-        if let Self::Array(rows) = self {
-            Some(rows)
-        } else {
-            None
-        }
-    }
+
     fn string(&self) -> Option<&str> {
         if let Self::String(text) = self {
             Some(text)
@@ -439,7 +436,7 @@ impl Reader {
             }
         }
     }
-    fn object(&mut self, value: Option<&Json>, path: &str) -> Option<&Json> {
+    fn object<'a>(&mut self, value: Option<&'a Json>, path: &str) -> Option<&'a Json> {
         match value {
             None | Some(Json::Null) => None,
             Some(v @ Json::Object(_)) => Some(v),
@@ -448,6 +445,19 @@ impl Reader {
                 None
             }
         }
+    }
+    fn unlisted(&mut self, value: &Json, names: &[&str]) -> Result<Vec<String>, AppleIpsFailure> {
+        let keys = value.unlisted(names);
+        if keys.len() > MAX_UNLISTED {
+            return Err(AppleIpsFailure::Limit {
+                boundary: "unlisted_keys",
+                maximum: MAX_UNLISTED as u64,
+                message: format!(
+                    "Crash report lists more than {MAX_UNLISTED} unlisted keys in one object"
+                ),
+            });
+        }
+        Ok(keys)
     }
     fn index(&mut self, value: Option<&Json>, path: &str) -> Result<Option<u32>, AppleIpsFailure> {
         match value {
@@ -593,6 +603,19 @@ pub fn parse_apple_ips(
         used: 0,
         mismatches: Vec::new(),
     };
+    let metadata_unlisted = reader.unlisted(
+        &metadata_json,
+        &[
+            "bug_type",
+            "timestamp",
+            "os_version",
+            "bundleID",
+            "incident_id",
+            "name",
+            "build_version",
+            "platform",
+        ],
+    )?;
     let metadata = AppleIpsMetadata {
         bug_type: bug_type.into(),
         timestamp: reader.text(metadata_json.get("timestamp"), "metadata.timestamp"),
@@ -602,16 +625,7 @@ pub fn parse_apple_ips(
         name: reader.text(metadata_json.get("name"), "metadata.name"),
         build_version: reader.text(metadata_json.get("build_version"), "metadata.build_version"),
         platform: reader.integer(metadata_json.get("platform"), "metadata.platform")?,
-        unlisted_keys: metadata_json.unlisted(&[
-            "bug_type",
-            "timestamp",
-            "os_version",
-            "bundleID",
-            "incident_id",
-            "name",
-            "build_version",
-            "platform",
-        ]),
+        unlisted_keys: metadata_unlisted,
     };
     let body_text = &text[body_start..];
     if body_text.trim().is_empty() {
@@ -766,10 +780,11 @@ pub fn parse_apple_ips(
         if let Some(state) = state {
             if let Some(xs) = reader.array(state.get("x"), &format!("{state_path}.x"), false) {
                 for (i, v) in xs.iter().enumerate() {
+                    let next_register_count = counts.get("registers").copied().unwrap_or(0) + 1;
                     limit_count(
                         &mut counts,
                         "registers",
-                        counts.get("registers").copied().unwrap_or(0) + 1,
+                        next_register_count,
                         input.max_registers,
                     )?;
                     register_value(
@@ -790,10 +805,12 @@ pub fn parse_apple_ips(
                         reader.object(Some(value), &format!("{state_path}.rosetta"))
                     {
                         for (name, nested) in rosetta.members() {
+                            let next_register_count =
+                                counts.get("registers").copied().unwrap_or(0) + 1;
                             limit_count(
                                 &mut counts,
                                 "registers",
-                                counts.get("registers").copied().unwrap_or(0) + 1,
+                                next_register_count,
                                 input.max_registers,
                             )?;
                             register_value(
@@ -807,10 +824,11 @@ pub fn parse_apple_ips(
                     }
                     continue;
                 }
+                let next_register_count = counts.get("registers").copied().unwrap_or(0) + 1;
                 limit_count(
                     &mut counts,
                     "registers",
-                    counts.get("registers").copied().unwrap_or(0) + 1,
+                    next_register_count,
                     input.max_registers,
                 )?;
                 register_value(
@@ -834,9 +852,9 @@ pub fn parse_apple_ips(
             registers,
         });
     }
-    let exception = parse_exception(&mut reader, body_json.get("exception"));
+    let exception = parse_exception(&mut reader, body_json.get("exception"))?;
     let termination = parse_termination(&mut reader, body_json.get("termination"))?;
-    let os_version = parse_os_version(&mut reader, body_json.get("osVersion"));
+    let os_version = parse_os_version(&mut reader, body_json.get("osVersion"))?;
     let process = AppleIpsProcess {
         name: reader.text(body_json.get("procName"), "body.procName"),
         path: reader.text(body_json.get("procPath"), "body.procPath"),
@@ -856,6 +874,24 @@ pub fn parse_apple_ips(
     let frame_count = threads.iter().map(|t| t.frames.len() as u32).sum();
     let register_count = threads.iter().map(|t| t.registers.len() as u32).sum();
     let reason = (!reader.mismatches.is_empty()).then(|| format!("{} recorded value(s) did not satisfy the documented type, format or reference and were not interpreted; see type_mismatches", reader.mismatches.len()));
+    let unlisted_body_keys = reader.unlisted(
+        &body_json,
+        &[
+            "procName",
+            "procPath",
+            "pid",
+            "parentPid",
+            "parentProc",
+            "cpuType",
+            "translated",
+            "faultingThread",
+            "osVersion",
+            "exception",
+            "termination",
+            "threads",
+            "usedImages",
+        ],
+    )?;
     let coverage = AppleIpsCoverage {
         status: status.into(),
         reason,
@@ -876,21 +912,7 @@ pub fn parse_apple_ips(
         images,
         classification,
         coverage,
-        unlisted_body_keys: body_json.unlisted(&[
-            "procName",
-            "procPath",
-            "pid",
-            "parentPid",
-            "parentProc",
-            "cpuType",
-            "translated",
-            "faultingThread",
-            "osVersion",
-            "exception",
-            "termination",
-            "threads",
-            "usedImages",
-        ]),
+        unlisted_body_keys,
         limitations: LIMITATIONS.iter().map(|s| (*s).into()).collect(),
     })
 }
@@ -953,16 +975,23 @@ fn register_value(
     reader.mismatch(path, "integer or object with integer value", value.kind());
     Ok(())
 }
-fn parse_exception(reader: &mut Reader, value: Option<&Json>) -> Option<AppleIpsException> {
-    let object = reader.object(value, "body.exception")?;
-    Some(AppleIpsException {
+fn parse_exception(
+    reader: &mut Reader,
+    value: Option<&Json>,
+) -> Result<Option<AppleIpsException>, AppleIpsFailure> {
+    let Some(object) = reader.object(value, "body.exception") else {
+        return Ok(None);
+    };
+    let unlisted_keys =
+        reader.unlisted(object, &["type", "signal", "subtype", "codes", "message"])?;
+    Ok(Some(AppleIpsException {
         r#type: reader.text(object.get("type"), "body.exception.type"),
         signal: reader.text(object.get("signal"), "body.exception.signal"),
         subtype: reader.text(object.get("subtype"), "body.exception.subtype"),
         codes: reader.text(object.get("codes"), "body.exception.codes"),
         message: reader.text(object.get("message"), "body.exception.message"),
-        unlisted_keys: object.unlisted(&["type", "signal", "subtype", "codes", "message"]),
-    })
+        unlisted_keys,
+    }))
 }
 fn parse_termination(
     reader: &mut Reader,
@@ -992,6 +1021,18 @@ fn parse_termination(
             Some(output)
         }
     };
+    let unlisted_keys = reader.unlisted(
+        object,
+        &[
+            "namespace",
+            "code",
+            "indicator",
+            "flags",
+            "byPid",
+            "byProc",
+            "reasons",
+        ],
+    )?;
     Ok(Some(AppleIpsTermination {
         namespace: reader.text(object.get("namespace"), "body.termination.namespace"),
         code: reader.integer(object.get("code"), "body.termination.code")?,
@@ -1000,31 +1041,30 @@ fn parse_termination(
         by_pid: reader.integer(object.get("byPid"), "body.termination.byPid")?,
         by_proc: reader.text(object.get("byProc"), "body.termination.byProc"),
         reasons,
-        unlisted_keys: object.unlisted(&[
-            "namespace",
-            "code",
-            "indicator",
-            "flags",
-            "byPid",
-            "byProc",
-            "reasons",
-        ]),
+        unlisted_keys,
     }))
 }
-fn parse_os_version(reader: &mut Reader, value: Option<&Json>) -> Option<AppleIpsOsVersion> {
+fn parse_os_version(
+    reader: &mut Reader,
+    value: Option<&Json>,
+) -> Result<Option<AppleIpsOsVersion>, AppleIpsFailure> {
     match value {
-        None | Some(Json::Null) => None,
-        Some(Json::String(text)) => Some(AppleIpsOsVersion::Text { text: text.clone() }),
-        Some(value @ Json::Object(_)) => Some(AppleIpsOsVersion::Structured {
-            train: reader.text(value.get("train"), "body.osVersion.train"),
-            build: reader.text(value.get("build"), "body.osVersion.build"),
-            release_type: reader.text(value.get("releaseType"), "body.osVersion.releaseType"),
-            is_embedded: reader.boolean(value.get("isEmbedded"), "body.osVersion.isEmbedded"),
-            unlisted_keys: value.unlisted(&["train", "build", "releaseType", "isEmbedded"]),
-        }),
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::String(text)) => Ok(Some(AppleIpsOsVersion::Text { text: text.clone() })),
+        Some(value @ Json::Object(_)) => {
+            let unlisted_keys =
+                reader.unlisted(value, &["train", "build", "releaseType", "isEmbedded"])?;
+            Ok(Some(AppleIpsOsVersion::Structured {
+                train: reader.text(value.get("train"), "body.osVersion.train"),
+                build: reader.text(value.get("build"), "body.osVersion.build"),
+                release_type: reader.text(value.get("releaseType"), "body.osVersion.releaseType"),
+                is_embedded: reader.boolean(value.get("isEmbedded"), "body.osVersion.isEmbedded"),
+                unlisted_keys,
+            }))
+        }
         Some(v) => {
             reader.mismatch("body.osVersion", "string or object", v.kind());
-            None
+            Ok(None)
         }
     }
 }
@@ -1136,6 +1176,89 @@ fn classify(
         AppleIpsClassification::Classified { matches }
     }
 }
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use super::*;
+
+    fn artifact(bytes: &[u8]) -> InspectedArtifact {
+        let sha256 = "0".repeat(64);
+        InspectedArtifact {
+            path: "/report.ips".into(),
+            sha256: serde_json::from_str(&format!("\"{sha256}\"")).expect("valid test SHA-256"),
+            bytes: bytes.len() as u32,
+        }
+    }
+
+    fn extra_members(count: usize) -> String {
+        (0..count)
+            .map(|index| format!("\"extra_{index}\":0"))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    fn parse_report(metadata: &str, body: &str) -> Result<AppleIps, AppleIpsFailure> {
+        let bytes = format!("{metadata}\n{body}").into_bytes();
+        parse_apple_ips(
+            &bytes,
+            artifact(&bytes),
+            &InspectAppleIpsInput::new("/report.ips"),
+        )
+    }
+
+    #[test]
+    fn limits_unlisted_keys_on_each_upstream_projected_object() {
+        let extras = extra_members(MAX_UNLISTED + 1);
+        let metadata = format!(r#"{{"bug_type":"309",{extras}}}"#);
+        let body = r#"{"threads":[],"usedImages":[]}"#;
+        let cases = [
+            (metadata.as_str(), body.to_owned()),
+            (
+                r#"{"bug_type":"309"}"#,
+                format!(r#"{{"threads":[],"usedImages":[],{extras}}}"#),
+            ),
+            (
+                r#"{"bug_type":"309"}"#,
+                format!(r#"{{"threads":[],"usedImages":[],"exception":{{{extras}}}}}"#),
+            ),
+            (
+                r#"{"bug_type":"309"}"#,
+                format!(r#"{{"threads":[],"usedImages":[],"termination":{{{extras}}}}}"#),
+            ),
+            (
+                r#"{"bug_type":"309"}"#,
+                format!(r#"{{"threads":[],"usedImages":[],"osVersion":{{{extras}}}}}"#),
+            ),
+        ];
+
+        for (metadata, body) in cases {
+            let failure = parse_report(metadata, &body).expect_err("key limit must fail");
+            assert!(matches!(
+                &failure,
+                AppleIpsFailure::Limit {
+                    boundary: "unlisted_keys",
+                    maximum: 1024,
+                    ..
+                }
+            ));
+            assert_eq!(
+                failure.to_string(),
+                "Crash report lists more than 1024 unlisted keys in one object"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_the_exact_unlisted_key_limit() {
+        let extras = extra_members(MAX_UNLISTED);
+        let metadata = format!(r#"{{"bug_type":"309",{extras}}}"#);
+        let report = parse_report(&metadata, r#"{"threads":[],"usedImages":[]}"#)
+            .expect("exactly 1024 unlisted keys are allowed");
+        assert_eq!(report.metadata.unlisted_keys.len(), MAX_UNLISTED);
+    }
+}
+
 fn field(name: &str, value: &str) -> AppleIpsClassificationField {
     AppleIpsClassificationField {
         name: name.into(),

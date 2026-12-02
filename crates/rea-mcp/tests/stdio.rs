@@ -7,6 +7,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(dead_code)]
 
+#[path = "../../rea-native/tests/apple_ips/fixture.rs"]
+mod apple_ips_fixture;
 #[path = "../../rea-native/tests/erlang_beam/fixture.rs"]
 mod beam_fixture;
 #[path = "../../rea-native/tests/elf_notes/fixture.rs"]
@@ -202,6 +204,7 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
         names,
         [
             "inspect_elf_notes",
+            "inspect_apple_ips",
             "inspect_kernel_module",
             "inspect_binary_hardening",
             "inspect_byte_entropy",
@@ -229,7 +232,7 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
         assert_eq!(schema["properties"]["path"]["pattern"], "^[^\\x00]*$");
         if !matches!(
             tool["name"].as_str(),
-            Some("inspect_go_binary" | "inspect_byte_entropy")
+            Some("inspect_apple_ips" | "inspect_go_binary" | "inspect_byte_entropy")
         ) {
             assert_eq!(
                 schema["properties"]["max_file_bytes"]["default"],
@@ -242,54 +245,37 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
         tools[0]["inputSchema"]["properties"]["max_entries"]["maximum"],
         256
     );
-    assert_eq!(tools[1]["title"], "Inspect Kernel Module");
+    assert_eq!(tools[1]["title"], "Inspect Apple Ips");
     assert_eq!(
-        tools[1]["inputSchema"]["properties"]["max_entries"]["maximum"],
-        65_536
-    );
-    assert_eq!(tools[2]["title"], "Inspect Binary Hardening");
-    assert_eq!(
-        tools[2]["inputSchema"]["properties"]["max_file_bytes"]["maximum"],
-        536_870_912
-    );
-    assert!(
-        tools[2]["inputSchema"]["properties"]
-            .get("max_entries")
-            .is_none()
-    );
-    assert_eq!(tools[3]["title"], "Inspect Byte Entropy");
-    assert_eq!(tools[4]["title"], "Inspect Erlang Beam");
-    assert_eq!(tools[5]["title"], "Inspect Pe Imports");
-    assert_eq!(
-        tools[5]["inputSchema"]["properties"]["max_file_bytes"]["minimum"],
-        64
+        tools[1]["inputSchema"]["properties"]["max_file_bytes"]["minimum"],
+        2
     );
     assert_eq!(
-        tools[5]["inputSchema"]["properties"]["max_file_bytes"]["maximum"],
-        536_870_912
-    );
-    assert_eq!(
-        tools[5]["inputSchema"]["properties"]["max_dlls"]["default"],
+        tools[1]["inputSchema"]["properties"]["max_threads"]["default"],
         256
     );
     assert_eq!(
-        tools[5]["inputSchema"]["properties"]["max_dlls"]["maximum"],
-        4096
+        tools[1]["inputSchema"]["properties"]["max_integer_text_bytes"]["default"],
+        8_388_608
     );
+    assert_eq!(tools[2]["title"], "Inspect Kernel Module");
     assert_eq!(
-        tools[5]["inputSchema"]["properties"]["max_functions"]["default"],
-        8192
+        tools[2]["inputSchema"]["properties"]["max_entries"]["maximum"],
+        65_536
     );
+    assert_eq!(tools[3]["title"], "Inspect Binary Hardening");
     assert_eq!(
-        tools[5]["inputSchema"]["properties"]["max_functions"]["maximum"],
-        262_144
+        tools[3]["inputSchema"]["properties"]["max_file_bytes"]["maximum"],
+        536_870_912
     );
     assert!(
-        tools[5]["inputSchema"]["properties"]
-            .get("detail")
+        tools[3]["inputSchema"]["properties"]
+            .get("max_entries")
             .is_none()
     );
-    assert_eq!(tools[6]["title"], "Inspect Pe Load Config");
+    assert_eq!(tools[4]["title"], "Inspect Byte Entropy");
+    assert_eq!(tools[5]["title"], "Inspect Erlang Beam");
+    assert_eq!(tools[6]["title"], "Inspect Pe Imports");
     assert_eq!(
         tools[6]["inputSchema"]["properties"]["max_file_bytes"]["minimum"],
         64
@@ -299,36 +285,109 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
         536_870_912
     );
     assert_eq!(
-        tools[6]["inputSchema"]["properties"]["max_file_bytes"]["default"],
-        67_108_864
+        tools[6]["inputSchema"]["properties"]["max_dlls"]["default"],
+        256
     );
     assert_eq!(
-        tools[6]["inputSchema"]["properties"]["max_callbacks"]["minimum"],
-        1
-    );
-    assert_eq!(
-        tools[6]["inputSchema"]["properties"]["max_callbacks"]["default"],
-        64
-    );
-    assert_eq!(
-        tools[6]["inputSchema"]["properties"]["max_callbacks"]["maximum"],
+        tools[6]["inputSchema"]["properties"]["max_dlls"]["maximum"],
         4096
+    );
+    assert_eq!(
+        tools[6]["inputSchema"]["properties"]["max_functions"]["default"],
+        8192
+    );
+    assert_eq!(
+        tools[6]["inputSchema"]["properties"]["max_functions"]["maximum"],
+        262_144
     );
     assert!(
         tools[6]["inputSchema"]["properties"]
             .get("detail")
             .is_none()
     );
-    assert_eq!(tools[7]["title"], "Inspect Go Binary");
+    assert_eq!(tools[7]["title"], "Inspect Pe Load Config");
     assert_eq!(
-        tools[7]["inputSchema"]["properties"]["architecture"]["enum"],
-        json!(["x86", "x86_64", "arm", "arm64"])
+        tools[7]["inputSchema"]["properties"]["max_file_bytes"]["minimum"],
+        64
+    );
+    assert_eq!(
+        tools[7]["inputSchema"]["properties"]["max_file_bytes"]["maximum"],
+        536_870_912
+    );
+    assert_eq!(
+        tools[7]["inputSchema"]["properties"]["max_file_bytes"]["default"],
+        67_108_864
+    );
+    assert_eq!(
+        tools[7]["inputSchema"]["properties"]["max_callbacks"]["minimum"],
+        1
+    );
+    assert_eq!(
+        tools[7]["inputSchema"]["properties"]["max_callbacks"]["default"],
+        64
+    );
+    assert_eq!(
+        tools[7]["inputSchema"]["properties"]["max_callbacks"]["maximum"],
+        4096
     );
     assert!(
         tools[7]["inputSchema"]["properties"]
+            .get("detail")
+            .is_none()
+    );
+    assert_eq!(tools[8]["title"], "Inspect Go Binary");
+    assert_eq!(
+        tools[8]["inputSchema"]["properties"]["architecture"]["enum"],
+        json!(["x86", "x86_64", "arm", "arm64"])
+    );
+    assert!(
+        tools[8]["inputSchema"]["properties"]
             .get("max_file_bytes")
             .is_none()
     );
+}
+
+#[test]
+fn tools_call_returns_apple_ips_evidence_and_resource_failures() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("report.ips");
+    std::fs::write(&path, apple_ips_fixture::apple_ips_fixture()).unwrap();
+
+    let constrained = exchange_one(call(
+        19,
+        "inspect_apple_ips",
+        json!({"path": path.to_str().unwrap(), "max_integer_text_bytes": 1}),
+    ));
+    let constrained_result = result_of(&constrained);
+    assert_eq!(constrained_result["isError"], true);
+    assert_eq!(
+        constrained_result["structuredContent"]["error"]["code"],
+        "resource_constraint"
+    );
+    assert_eq!(
+        constrained_result["structuredContent"]["error"]["details"]["reported_limits"]["boundary"],
+        "integer_text"
+    );
+
+    let response = exchange_one(call(
+        20,
+        "inspect_apple_ips",
+        json!({"path": path.to_str().unwrap()}),
+    ));
+    let result = result_of(&response);
+    assert!(result.get("isError").is_none(), "{result}");
+    assert_eq!(
+        result["_meta"],
+        json!({"provenance": {"untrusted_content": true, "source": "analysis_target"}})
+    );
+    let structured = &result["structuredContent"];
+    assert_eq!(structured["operation"], "inspect_apple_ips");
+    assert_eq!(
+        structured["normalized_result"]["threads"][0]["registers"][0]["value"]["decimal"],
+        "9594637537912899908"
+    );
+    let evidence: Evidence = serde_json::from_value(structured.clone()).unwrap();
+    evidence.verify().unwrap();
 }
 
 #[test]

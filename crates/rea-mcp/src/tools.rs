@@ -7,7 +7,7 @@
 //! result shapes.
 
 use rea_application::binary_diagnostics::{
-    byte_entropy::ByteEntropyService, elf_notes::ElfNotesService,
+    apple_ips::AppleIpsService, byte_entropy::ByteEntropyService, elf_notes::ElfNotesService,
     hardening::BinaryHardeningService, kernel_module::KernelModuleService,
     pe_imports::PeImportsService, pe_load_config::PeLoadConfigService,
 };
@@ -24,6 +24,12 @@ use rea_domain::erlang::beam::{
 use rea_domain::error::{AnalysisError, CallerLifetime};
 use rea_domain::evidence::Evidence;
 use rea_domain::json::{JsonLayout, MAX_SAFE_INTEGER, to_json_string};
+use rea_domain::native::apple_ips::{
+    DEFAULT_INSPECT_APPLE_IPS_INTEGER_TEXT_BYTES, MAX_INSPECT_APPLE_IPS_FILE_BYTES,
+    MAX_INSPECT_APPLE_IPS_FRAMES, MAX_INSPECT_APPLE_IPS_IMAGES,
+    MAX_INSPECT_APPLE_IPS_INTEGER_TEXT_BYTES, MAX_INSPECT_APPLE_IPS_REGISTERS,
+    MAX_INSPECT_APPLE_IPS_THREADS,
+};
 use rea_domain::native::binary_hardening::{
     DEFAULT_INSPECT_BINARY_HARDENING_FILE_BYTES, MAX_INSPECT_BINARY_HARDENING_FILE_BYTES,
 };
@@ -49,6 +55,7 @@ use rea_domain::native::pe_load_config::{
     MAX_INSPECT_PE_LOAD_CONFIG_CALLBACKS, MAX_INSPECT_PE_LOAD_CONFIG_FILE_BYTES,
 };
 use rea_native::GoBinaryProvider;
+use rea_native::apple_ips::AppleIpsProvider;
 use rea_native::byte_entropy::ByteEntropyProvider;
 use rea_native::elf::{BinaryHardeningProvider, ElfNotesProvider, KernelModuleProvider};
 use rea_native::erlang::BeamProvider;
@@ -79,7 +86,7 @@ struct Tool {
 
 const FILE_BYTES_DESCRIPTION: &str = "Maximum stable artifact bytes to read (default 64 MiB)";
 
-const TOOLS: [Tool; 8] = [
+const TOOLS: [Tool; 9] = [
     Tool {
         name: "inspect_elf_notes",
         description: "Inspect one explicit local ELF32/ELF64 image's PT_NOTE program headers and SHT_NOTE sections without executing it or opening a disassembler. Returns note-table file ranges, owners, types, descriptor SHA-256 and hex previews, plus GNU build-id, ABI-tag and gold-version fields and Linux CORE process, mapping, signal, and auxv notes when those descriptors match. A missing table is observed absence of those declarations, not proof the image never carried notes in another container. Reads a stable regular file; malformed ELF headers, truncated notes and exhausted budgets return no partial success. Portable on supported Node hosts; no debug package or catalog is required.",
@@ -106,6 +113,69 @@ const TOOLS: [Tool; 8] = [
         ],
         architecture: false,
         run: run_elf_notes,
+    },
+    Tool {
+        name: "inspect_apple_ips",
+        description: "Inspect one explicit local Apple .ips crash report without executing a target, launching atos, or opening a disassembler. Parses the first-line metadata object and, when bug_type is the string 309, the crash body: process identity, exception and termination facts, threads, usedImages, lossless integer registers, and deterministic classification from documented SIGKILL, EXC_GUARD, pointer-authentication and dyld strings. Other bug_type values, including 288 stackshots, return no crash result. A missing or truncated body fails without partial success. Opened Mach-O and dSYM UUID joins remain unobserved. Portable on supported Rust hosts; no Xcode or pwntools required.",
+        path_description: "Absolute filesystem path to an Apple .ips crash report",
+        integers: &[
+            (
+                "max_file_bytes",
+                IntegerMember {
+                    minimum: 2,
+                    maximum: MAX_INSPECT_APPLE_IPS_FILE_BYTES,
+                    default: Some(1_048_576),
+                    description: "Maximum stable artifact bytes to read (default 1 MiB)",
+                },
+            ),
+            (
+                "max_threads",
+                IntegerMember {
+                    minimum: 1,
+                    maximum: MAX_INSPECT_APPLE_IPS_THREADS,
+                    default: Some(256),
+                    description: "Maximum threads to examine; exceeding the budget fails without partial success",
+                },
+            ),
+            (
+                "max_frames",
+                IntegerMember {
+                    minimum: 1,
+                    maximum: MAX_INSPECT_APPLE_IPS_FRAMES,
+                    default: Some(8192),
+                    description: "Maximum frames across every thread; exceeding the budget fails without partial success",
+                },
+            ),
+            (
+                "max_images",
+                IntegerMember {
+                    minimum: 1,
+                    maximum: MAX_INSPECT_APPLE_IPS_IMAGES,
+                    default: Some(1024),
+                    description: "Maximum usedImages rows to examine; exceeding the budget fails without partial success",
+                },
+            ),
+            (
+                "max_registers",
+                IntegerMember {
+                    minimum: 1,
+                    maximum: MAX_INSPECT_APPLE_IPS_REGISTERS,
+                    default: Some(16_384),
+                    description: "Maximum threadState register slots across every thread; exceeding the budget fails without partial success",
+                },
+            ),
+            (
+                "max_integer_text_bytes",
+                IntegerMember {
+                    minimum: 1,
+                    maximum: MAX_INSPECT_APPLE_IPS_INTEGER_TEXT_BYTES,
+                    default: Some(DEFAULT_INSPECT_APPLE_IPS_INTEGER_TEXT_BYTES),
+                    description: "Maximum retained integer text in UTF-16 bytes (default 8 MiB)",
+                },
+            ),
+        ],
+        architecture: false,
+        run: run_apple_ips,
     },
     Tool {
         name: "inspect_kernel_module",
@@ -300,6 +370,13 @@ fn run_elf_notes(
     signal: &CancellationSignal,
 ) -> Result<Evidence, AnalysisError> {
     ElfNotesService::new(ElfNotesProvider).inspect(arguments, signal)
+}
+
+fn run_apple_ips(
+    arguments: Option<&Value>,
+    signal: &CancellationSignal,
+) -> Result<Evidence, AnalysisError> {
+    AppleIpsService::new(AppleIpsProvider).inspect(arguments, signal)
 }
 
 fn run_kernel_module(

@@ -24,6 +24,8 @@ pub struct Cli {
     reason = "variants mirror the CLI command names, which share the inspect- prefix"
 )]
 pub enum Command {
+    /// Inspect Apple .ips crash reports without executing a target
+    InspectAppleIps(InspectAppleIpsArguments),
     /// Inspect ELF PT_NOTE and SHT_NOTE identities without executing the image
     InspectElfNotes(InspectElfNotesArguments),
     /// Inspect Linux kernel module metadata without executing the module
@@ -42,6 +44,31 @@ pub enum Command {
     InspectGoBinary(InspectGoBinaryArguments),
     /// Serve the ported tools over MCP on stdin and stdout
     Mcp,
+}
+
+/// Arguments of `inspect-apple-ips`.
+#[derive(Debug, Args)]
+pub struct InspectAppleIpsArguments {
+    /// Local Apple .ips crash report
+    pub path: String,
+    /// Maximum stable artifact bytes to read (default 1 MiB)
+    #[arg(long)]
+    pub max_file_bytes: Option<String>,
+    /// Maximum threads to examine (default 256)
+    #[arg(long)]
+    pub max_threads: Option<String>,
+    /// Maximum frames across every thread (default 8192)
+    #[arg(long)]
+    pub max_frames: Option<String>,
+    /// Maximum usedImages rows to examine (default 1024)
+    #[arg(long)]
+    pub max_images: Option<String>,
+    /// Maximum threadState register slots across every thread (default 16384)
+    #[arg(long)]
+    pub max_registers: Option<String>,
+    /// Maximum retained integer text in UTF-16 bytes (default 8 MiB)
+    #[arg(long)]
+    pub max_integer_text_bytes: Option<String>,
 }
 
 /// Arguments of `inspect-elf-notes`.
