@@ -15,6 +15,7 @@ mod inspect_elf_notes;
 mod inspect_erlang_beam;
 mod inspect_go_binary;
 mod inspect_kernel_module;
+mod inspect_native_exports;
 mod inspect_pe_imports;
 mod inspect_pe_load_config;
 mod inspect_pe_resources;
@@ -46,6 +47,9 @@ fn main() -> ExitCode {
         Command::InspectAppleIps(arguments) => inspect_apple_ips::run(&arguments, controls),
         Command::InspectElfNotes(arguments) => inspect_elf_notes::run(&arguments, controls),
         Command::InspectKernelModule(arguments) => inspect_kernel_module::run(&arguments, controls),
+        Command::InspectNativeExports(arguments) => {
+            inspect_native_exports::run(&arguments, controls)
+        }
         Command::InspectPeImports(arguments) => inspect_pe_imports::run(&arguments, controls),
         Command::InspectPeLoadConfig(arguments) => {
             inspect_pe_load_config::run(&arguments, controls)

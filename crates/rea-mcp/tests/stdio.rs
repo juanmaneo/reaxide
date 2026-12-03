@@ -214,6 +214,7 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
             "inspect_pe_imports",
             "inspect_pe_load_config",
             "inspect_pe_resources",
+            "inspect_native_exports",
             "inspect_go_binary",
             "inspect_rust_binary",
         ]
@@ -241,6 +242,7 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
                     | "inspect_go_binary"
                     | "inspect_rust_binary"
                     | "inspect_byte_entropy"
+                    | "inspect_native_exports"
             )
         ) {
             assert_eq!(
@@ -260,14 +262,34 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
         2
     );
     assert_eq!(tools[8]["title"], "Inspect Pe Resources");
-    assert_eq!(tools[9]["title"], "Inspect Go Binary");
-    assert_eq!(tools[10]["title"], "Inspect Rust Binary");
+    assert_eq!(tools[9]["title"], "Inspect Native Exports");
     assert_eq!(
-        tools[10]["inputSchema"]["properties"]["architecture"]["enum"],
+        tools[9]["inputSchema"]["properties"]["max_file_bytes"]["minimum"],
+        64
+    );
+    assert_eq!(
+        tools[9]["inputSchema"]["properties"]["max_file_bytes"]["maximum"],
+        536_870_912
+    );
+    assert_eq!(
+        tools[9]["inputSchema"]["properties"]["max_file_bytes"]["default"],
+        268_435_456
+    );
+    assert_eq!(
+        tools[9]["inputSchema"]["properties"]
+            .as_object()
+            .expect("schema properties should be an object")
+            .len(),
+        2
+    );
+    assert_eq!(tools[10]["title"], "Inspect Go Binary");
+    assert_eq!(tools[11]["title"], "Inspect Rust Binary");
+    assert_eq!(
+        tools[11]["inputSchema"]["properties"]["architecture"]["enum"],
         json!(["x86", "x86_64", "arm", "arm64"])
     );
-    assert!(tools[10]["inputSchema"]["properties"]["detail"].is_null());
-    assert!(tools[10]["inputSchema"]["properties"]["view"].is_null());
+    assert!(tools[11]["inputSchema"]["properties"]["detail"].is_null());
+    assert!(tools[11]["inputSchema"]["properties"]["view"].is_null());
     assert_eq!(
         tools[1]["inputSchema"]["properties"]["max_threads"]["default"],
         256
@@ -384,11 +406,11 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
         })
     );
     assert_eq!(
-        tools[9]["inputSchema"]["properties"]["architecture"]["enum"],
+        tools[10]["inputSchema"]["properties"]["architecture"]["enum"],
         json!(["x86", "x86_64", "arm", "arm64"])
     );
     assert!(
-        tools[9]["inputSchema"]["properties"]
+        tools[10]["inputSchema"]["properties"]
             .get("max_file_bytes")
             .is_none()
     );
@@ -832,4 +854,47 @@ fn tools_call_decodes_an_erlang_beam_module_inline() {
     assert_eq!(structured["normalized_result"]["atom_encoding"], "utf8");
     let evidence: Evidence = serde_json::from_value(structured.clone()).unwrap();
     evidence.verify().unwrap();
+}
+
+#[test]
+fn tools_call_returns_native_exports_evidence_inline_and_errors_as_tool_results() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("exports.exe");
+    std::fs::write(
+        &path,
+        pe_resources_fixture::pe_resource_fixture(false, None).bytes,
+    )
+    .unwrap();
+
+    let response = exchange_one(call(
+        30,
+        "inspect_native_exports",
+        json!({"path": path.to_str().unwrap()}),
+    ));
+
+    let result = result_of(&response);
+    assert!(result.get("isError").is_none(), "{result}");
+    let structured = &result["structuredContent"];
+    assert_eq!(structured["operation"], "inspect_native_exports");
+    assert_eq!(structured["parameters"]["max_file_bytes"], 268_435_456);
+    let inline: Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(inline, *structured);
+    let evidence: Evidence = serde_json::from_value(structured.clone()).unwrap();
+    evidence.verify().unwrap();
+
+    let invalid_path = directory.path().join("invalid.bin");
+    std::fs::write(&invalid_path, b"not an image").unwrap();
+    for arguments in [
+        json!({"path": invalid_path.to_str().unwrap()}),
+        json!({"path": path.to_str().unwrap(), "detail": "summary"}),
+    ] {
+        let failed = exchange_one(call(31, "inspect_native_exports", arguments));
+        let failed_result = result_of(&failed);
+        assert_eq!(failed_result["isError"], true, "{failed_result}");
+        assert_eq!(
+            failed_result["structuredContent"]["error"]["details"]["operation"],
+            "inspect_native_exports"
+        );
+    }
 }

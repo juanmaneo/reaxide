@@ -9,8 +9,8 @@
 use rea_application::binary_diagnostics::{
     apple_ips::AppleIpsService, byte_entropy::ByteEntropyService, elf_notes::ElfNotesService,
     hardening::BinaryHardeningService, kernel_module::KernelModuleService,
-    pe_imports::PeImportsService, pe_load_config::PeLoadConfigService,
-    pe_resources::PeResourcesService,
+    native_exports::NativeExportsService, pe_imports::PeImportsService,
+    pe_load_config::PeLoadConfigService, pe_resources::PeResourcesService,
 };
 use rea_application::erlang::beam::BeamService;
 use rea_application::go::binary::GoBinaryService;
@@ -46,6 +46,9 @@ use rea_domain::native::kernel_module::{
     DEFAULT_INSPECT_KERNEL_MODULE_ENTRIES, DEFAULT_INSPECT_KERNEL_MODULE_FILE_BYTES,
     MAX_INSPECT_KERNEL_MODULE_ENTRIES, MAX_INSPECT_KERNEL_MODULE_FILE_BYTES,
 };
+use rea_domain::native::native_exports::{
+    DEFAULT_INSPECT_NATIVE_EXPORTS_FILE_BYTES, MAX_INSPECT_NATIVE_EXPORTS_FILE_BYTES,
+};
 use rea_domain::native::pe_imports::{
     DEFAULT_INSPECT_PE_IMPORT_DLLS, DEFAULT_INSPECT_PE_IMPORT_FILE_BYTES,
     DEFAULT_INSPECT_PE_IMPORT_FUNCTIONS, MAX_INSPECT_PE_IMPORT_DLLS,
@@ -61,6 +64,7 @@ use rea_domain::native::pe_resources::{
     MAX_INSPECT_PE_DIRECTORY_ENTRIES, MAX_INSPECT_PE_FILE_BYTES,
 };
 use rea_native::GoBinaryProvider;
+use rea_native::NativeExportsProvider;
 use rea_native::RustBinaryProvider;
 use rea_native::apple_ips::AppleIpsProvider;
 use rea_native::byte_entropy::ByteEntropyProvider;
@@ -93,7 +97,7 @@ struct Tool {
 
 const FILE_BYTES_DESCRIPTION: &str = "Maximum stable artifact bytes to read (default 64 MiB)";
 
-const TOOLS: [Tool; 11] = [
+const TOOLS: [Tool; 12] = [
     Tool {
         name: "inspect_elf_notes",
         description: "Inspect one explicit local ELF32/ELF64 image's PT_NOTE program headers and SHT_NOTE sections without executing it or opening a disassembler. Returns note-table file ranges, owners, types, descriptor SHA-256 and hex previews, plus GNU build-id, ABI-tag and gold-version fields and Linux CORE process, mapping, signal, and auxv notes when those descriptors match. A missing table is observed absence of those declarations, not proof the image never carried notes in another container. Reads a stable regular file; malformed ELF headers, truncated notes and exhausted budgets return no partial success. Portable on supported Node hosts; no debug package or catalog is required.",
@@ -390,6 +394,22 @@ const TOOLS: [Tool; 11] = [
         run: run_pe_resources,
     },
     Tool {
+        name: "inspect_native_exports",
+        description: "Inspect one explicit local PE or ELF image's export table without executing it or opening an engine. Returns PE names, ordinals, addresses and forwarders or ELF defined dynamic symbols and versions. Coverage can be partial or unsupported; an empty complete inventory means no exports were declared. Mach-O exports use inspect_macho. Complete output only; summary detail and retained views are not available.",
+        path_description: "Absolute filesystem path to a PE or ELF image",
+        integers: &[(
+            "max_file_bytes",
+            IntegerMember {
+                minimum: 64,
+                maximum: MAX_INSPECT_NATIVE_EXPORTS_FILE_BYTES,
+                default: Some(DEFAULT_INSPECT_NATIVE_EXPORTS_FILE_BYTES),
+                description: "Maximum stable artifact bytes to read (default 256 MiB)",
+            },
+        )],
+        architecture: false,
+        run: run_native_exports,
+    },
+    Tool {
         name: "inspect_go_binary",
         description: "Inspect embedded Go compiler, module and build settings in one explicit local ELF, PE, thin Mach-O or caller-selected universal Mach-O slice. Reads stable bytes without installing Go, opening a disassembler, executing the target, writing temporary files or accessing the network. Preserves the original artifact identity and file-relative build-info ranges; absent metadata does not establish that the image is not Go.",
         path_description: "Absolute filesystem path to a Go executable or library",
@@ -468,6 +488,13 @@ fn run_pe_resources(
     signal: &CancellationSignal,
 ) -> Result<Evidence, AnalysisError> {
     PeResourcesService::new(PeResourcesProvider).inspect(arguments, signal)
+}
+
+fn run_native_exports(
+    arguments: Option<&Value>,
+    signal: &CancellationSignal,
+) -> Result<Evidence, AnalysisError> {
+    NativeExportsService::new(NativeExportsProvider).inspect(arguments, signal)
 }
 
 fn run_go_binary(

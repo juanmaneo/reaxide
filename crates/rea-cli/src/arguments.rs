@@ -30,6 +30,8 @@ pub enum Command {
     InspectElfNotes(InspectElfNotesArguments),
     /// Inspect Linux kernel module metadata without executing the module
     InspectKernelModule(InspectKernelModuleArguments),
+    /// Inspect a PE or ELF image's export table without executing it
+    InspectNativeExports(InspectNativeExportsArguments),
     /// Inspect PE import and delay-load tables without executing the image
     InspectPeImports(InspectPeImportsArguments),
     /// Inspect PE TLS callbacks and load configuration without executing the image
@@ -101,6 +103,16 @@ pub struct InspectKernelModuleArguments {
     /// sections to examine; exceeding the budget fails without partial success
     #[arg(long)]
     pub max_entries: Option<String>,
+}
+
+/// Arguments of `inspect-native-exports`.
+#[derive(Debug, Args)]
+pub struct InspectNativeExportsArguments {
+    /// Local PE or ELF image
+    pub path: String,
+    /// Maximum stable artifact bytes to read (default 256 MiB)
+    #[arg(long)]
+    pub max_file_bytes: Option<String>,
 }
 
 /// Arguments of `inspect-pe-imports`.

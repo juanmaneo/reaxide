@@ -98,6 +98,13 @@ pub const PE_RESOURCES_PROVIDER: ProviderIdentity = ProviderIdentity {
     version: "1",
 };
 
+/// Portable, execution-free PE and ELF export-table decoding.
+pub const NATIVE_EXPORTS_PROVIDER: ProviderIdentity = ProviderIdentity {
+    id: "rea-native-exports",
+    name: "REA PE/ELF export table reader",
+    version: "1",
+};
+
 /// Portable, execution-free cargo-auditable Rust dependency metadata decoding.
 pub const RUST_BINARY_PROVIDER: ProviderIdentity = ProviderIdentity {
     id: "rust-auditable",

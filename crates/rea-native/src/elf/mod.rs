@@ -7,6 +7,7 @@
 
 mod budget;
 mod descriptors;
+mod exports;
 mod go_build_info;
 mod hardening;
 mod hardening_provider;
@@ -18,6 +19,7 @@ mod notes;
 mod provider;
 mod section_names;
 
+pub use exports::{ElfExportsFailure, parse_elf_exports};
 pub(crate) use go_build_info::{
     FileMapping as GoFileMapping, SearchRange as GoSearchRange, ZeroFill as GoZeroFill,
     parse_go_build_info,
