@@ -36,8 +36,13 @@ pub enum ElfExportsFailure {
     #[error("{0}")]
     Malformed(String),
     /// A fixed export inventory allowance was exceeded.
-    #[error("{0}")]
-    Limit(String),
+    #[error("{message}")]
+    Limit {
+        /// Maximum of the exhausted structural allowance.
+        maximum: usize,
+        /// Source-derived failure text.
+        message: String,
+    },
     /// Inspection was cancelled.
     #[error("inspection was cancelled")]
     Cancelled,
@@ -135,9 +140,12 @@ pub fn parse_elf_exports(
         ElfExportsFailure::Malformed("ELF dynamic symbol count is invalid".to_owned())
     })?;
     if count > MAX_NATIVE_EXPORT_ROWS {
-        return Err(ElfExportsFailure::Limit(format!(
-            "ELF dynamic symbol table declares {count} entries, above the {MAX_NATIVE_EXPORT_ROWS}-entry export inventory allowance"
-        )));
+        return Err(ElfExportsFailure::Limit {
+            maximum: MAX_NATIVE_EXPORT_ROWS,
+            message: format!(
+                "ELF dynamic symbol table declares {count} entries, above the {MAX_NATIVE_EXPORT_ROWS}-entry export inventory allowance"
+            ),
+        });
     }
     let table = section_bytes(
         bytes,
@@ -315,7 +323,7 @@ pub fn parse_elf_exports(
         };
 
         let (name, utf8, base64) = match read_export_name(names, symbol.name_offset) {
-            Ok(value) => value,
+            Ok(raw) => decode_elf_export_name(raw),
             Err(error) => {
                 issues.push(NativeExportIssue {
                     code: "name_unreadable".to_owned(),
@@ -366,12 +374,15 @@ pub fn parse_elf_exports(
             issues.len()
         )
     });
-    let export_count = u32::try_from(exports.len()).map_err(|_| {
-        ElfExportsFailure::Limit("ELF export row count cannot be represented".to_owned())
+    let export_count = u32::try_from(exports.len()).map_err(|_| ElfExportsFailure::Limit {
+        maximum: MAX_NATIVE_EXPORT_ROWS,
+        message: "ELF export row count cannot be represented".to_owned(),
     })?;
-    let examined = u32::try_from(count.saturating_sub(1)).map_err(|_| {
-        ElfExportsFailure::Limit("ELF examined symbol count cannot be represented".to_owned())
-    })?;
+    let examined =
+        u32::try_from(count.saturating_sub(1)).map_err(|_| ElfExportsFailure::Limit {
+            maximum: MAX_NATIVE_EXPORT_ROWS,
+            message: "ELF examined symbol count cannot be represented".to_owned(),
+        })?;
     Ok(base(
         exports,
         coverage(status, reason, examined, export_count),
@@ -426,17 +437,14 @@ struct DecodedName {
     name_utf8_decodable: bool,
 }
 
-fn read_export_name(names: &[u8], offset: u32) -> Result<(String, bool, Option<String>), String> {
+fn read_export_name(names: &[u8], offset: u32) -> Result<&[u8], String> {
     let offset = usize::try_from(offset)
         .map_err(|_| "ELF string offset is outside its string table".to_owned())?;
     match observe_string_table_entry(names, offset, MAXIMUM_NAME_BYTES) {
         StringTableEntry::Outside => {
             Err("ELF string offset is outside its string table".to_owned())
         }
-        StringTableEntry::Terminated(raw) => {
-            let (name, utf8, base64) = decode_elf_export_name(raw);
-            Ok((name, utf8, base64))
-        }
+        StringTableEntry::Terminated(raw) => Ok(raw),
         StringTableEntry::Truncated { examined_bytes } => {
             let end = offset.saturating_add(examined_bytes);
             if end < names.len() {
@@ -490,38 +498,29 @@ impl VersionNames {
         if let Some(cached) = self.decoded.get(&key) {
             return cached.clone().map_err(VersionWalkFailure::Malformed);
         }
-        if self.decoded.len() >= MAX_NATIVE_EXPORT_ROWS {
-            return Err(VersionWalkFailure::Work(format!(
-                "ELF version name decoding exceeds its {MAX_NATIVE_EXPORT_ROWS}-entry cache allowance; remaining version names are unknown"
-            )));
-        }
 
-        let result = match read_export_name(names, name_offset) {
-            Ok((name, utf8, base64)) if !name.is_empty() => Ok(Some(DecodedName {
-                name,
-                name_bytes_base64: base64,
-                name_utf8_decodable: utf8,
-            })),
-            Ok(_) => Ok(None),
-            Err(error) => Err(error),
-        };
-        let charge = match &result {
-            Ok(Some(decoded)) => 512usize.saturating_add(
-                decoded
-                    .name
-                    .len()
-                    .saturating_add(decoded.name_bytes_base64.as_ref().map_or(0, String::len))
-                    .saturating_mul(6),
-            ),
-            Ok(None) => 512,
+        let raw = read_export_name(names, name_offset);
+        let charge = match &raw {
+            Ok(bytes) => 512 + bytes.len() * 6,
             Err(_) => 4096,
         };
         if self.decoded_bytes.saturating_add(charge) > MAX_NATIVE_EXPORT_RETAINED_TEXT_BYTES {
-            return Err(VersionWalkFailure::Work(format!(
-                "ELF version name decoding exceeds its {MAX_NATIVE_EXPORT_RETAINED_TEXT_BYTES}-byte cache allowance; remaining version names are unknown"
-            )));
+            return Err(VersionWalkFailure::Work(
+                "ELF version name decoding exceeds its 16 MiB cache allowance; remaining version names are unknown"
+                    .to_owned(),
+            ));
         }
         self.decoded_bytes += charge;
+        let result = raw.map(|bytes| {
+            (!bytes.is_empty()).then(|| {
+                let (name, name_utf8_decodable, name_bytes_base64) = decode_elf_export_name(bytes);
+                DecodedName {
+                    name,
+                    name_bytes_base64,
+                    name_utf8_decodable,
+                }
+            })
+        });
         self.decoded.insert(key, result.clone());
         result.map_err(VersionWalkFailure::Malformed)
     }
@@ -900,9 +899,12 @@ fn charge_export_text(
     }
     *retained = retained.saturating_add(additional);
     if *retained > MAX_NATIVE_EXPORT_RETAINED_TEXT_BYTES {
-        return Err(ElfExportsFailure::Limit(format!(
-            "Export names exceed the {MAX_NATIVE_EXPORT_RETAINED_TEXT_BYTES}-byte retained-text allowance"
-        )));
+        return Err(ElfExportsFailure::Limit {
+            maximum: MAX_NATIVE_EXPORT_RETAINED_TEXT_BYTES,
+            message: format!(
+                "Export names exceed the {MAX_NATIVE_EXPORT_RETAINED_TEXT_BYTES}-byte retained-text allowance"
+            ),
+        });
     }
     Ok(())
 }

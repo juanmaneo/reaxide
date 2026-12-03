@@ -79,7 +79,7 @@ impl NativeExportsProvider {
             Err(AnalysisError::unsupported_target(
                 OPERATION,
                 input.path.clone(),
-                "File is not PE or ELF",
+                "Only PE and ELF images are supported; inspect Mach-O exports with inspect_macho",
             ))
         }?;
         check_cancellation(signal)?;
@@ -119,32 +119,32 @@ fn pe_parse_failure(failure: PeExportsFailure, input: &InspectNativeExportsInput
 }
 
 fn pe_limit_failure(boundary: PeExportsLimitBoundary, message: String) -> AnalysisError {
-    let (resource, recovery, maximum) = match boundary {
-        PeExportsLimitBoundary::Rows => (
-            ResourceKind::Capacity,
-            ResourceConstraintRecovery::fixed(FixedAllowance::new(
-                "The native export inventory allowance",
-                FixedAllowanceKind::Count,
-            )),
-            Some(MAX_NATIVE_EXPORT_ROWS),
-        ),
-        PeExportsLimitBoundary::RetainedText => (
-            ResourceKind::Capacity,
-            ResourceConstraintRecovery::fixed(FixedAllowance::new(
-                "The native export inventory allowance",
-                FixedAllowanceKind::Count,
-            )),
-            Some(MAX_NATIVE_EXPORT_RETAINED_TEXT_BYTES),
-        ),
-        PeExportsLimitBoundary::Allocation => (
+    match boundary {
+        PeExportsLimitBoundary::Rows => inventory_limit(MAX_NATIVE_EXPORT_ROWS, message),
+        PeExportsLimitBoundary::RetainedText => {
+            inventory_limit(MAX_NATIVE_EXPORT_RETAINED_TEXT_BYTES, message)
+        }
+        PeExportsLimitBoundary::Allocation => limit_refusal(
             ResourceKind::Memory,
             ResourceConstraintRecovery::non_retryable(
                 "Select a smaller artifact or inspect on a host with more available memory.",
             ),
             None,
+            message,
         ),
-    };
-    limit_refusal(resource, recovery, maximum, message)
+    }
+}
+
+fn inventory_limit(maximum: usize, message: String) -> AnalysisError {
+    limit_refusal(
+        ResourceKind::Capacity,
+        ResourceConstraintRecovery::fixed(FixedAllowance::new(
+            "The native export inventory allowance",
+            FixedAllowanceKind::Count,
+        )),
+        Some(maximum),
+        message,
+    )
 }
 
 fn elf_parse_failure(
@@ -157,22 +157,11 @@ fn elf_parse_failure(
             selected_artifact_message(&input.path, &message),
             None,
         ),
-        ElfExportsFailure::Limit(message) => {
-            elf_limit_failure(selected_artifact_message(&input.path, &message))
+        ElfExportsFailure::Limit { maximum, message } => {
+            inventory_limit(maximum, selected_artifact_message(&input.path, &message))
         }
         ElfExportsFailure::Cancelled => AnalysisError::cancelled(OPERATION),
     }
-}
-
-// ELF reports limits as text, not typed boundaries, so the refusal keeps the
-// parser's message and carries no guessed boundary or allowance.
-fn elf_limit_failure(message: String) -> AnalysisError {
-    ResourceConstraintError::new(OPERATION, ResourceKind::Capacity, message, None)
-        .with_recovery(ResourceConstraintRecovery::fixed(FixedAllowance::new(
-            "The native export inventory allowance",
-            FixedAllowanceKind::Count,
-        )))
-        .into()
 }
 
 fn limit_refusal(

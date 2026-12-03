@@ -117,7 +117,6 @@ pub(crate) fn parse_pe_exports(
         bytes,
         dll_name_rva,
         MAXIMUM_NAME_BYTES,
-        false,
         true,
         signal,
     ) {
@@ -178,7 +177,6 @@ pub(crate) fn parse_pe_exports(
             bytes,
             name_rva,
             MAXIMUM_NAME_BYTES,
-            false,
             function_rva != 0,
             signal,
         ) {
@@ -226,7 +224,6 @@ pub(crate) fn parse_pe_exports(
                 bytes,
                 function_rva,
                 maximum_payload,
-                true,
                 true,
                 signal,
             ) {
@@ -631,7 +628,6 @@ fn mapped_c_string(
     bytes: &[u8],
     rva: u32,
     maximum_payload: usize,
-    directory_bounded: bool,
     materialize: bool,
     signal: &CancellationSignal,
 ) -> Result<Option<String>, String> {
@@ -647,9 +643,9 @@ fn mapped_c_string(
         }
         let cursor = address
             .checked_add(scanned as u128)
-            .ok_or_else(|| "Virtual address or string range is not file mapped".to_owned())?;
+            .ok_or_else(|| "String range is not file mapped".to_owned())?;
         let Some(span) = mappings.span_at(cursor) else {
-            return Err("Virtual address or string range is not file mapped".to_owned());
+            return Err("String range is not file mapped".to_owned());
         };
         let SpanState::Mapped(delta) = span.state else {
             return Err("Virtual span has ambiguous or noncontiguous file mappings".to_owned());
@@ -662,7 +658,7 @@ fn mapped_c_string(
             .ok_or_else(|| "PE mapped range is invalid".to_owned())?;
         let mapped = bytes
             .get(offset..file_end)
-            .ok_or_else(|| "Virtual address or string range is not file mapped".to_owned())?;
+            .ok_or_else(|| "String range is not file mapped".to_owned())?;
         let mut at = 0usize;
         while at < mapped.len() {
             if signal.is_cancelled() {
@@ -699,14 +695,9 @@ fn mapped_c_string(
             .checked_add(mapped.len())
             .ok_or_else(|| "Export string length overflows".to_owned())?;
     }
-    if directory_bounded {
-        Err("Export forwarder string does not terminate inside the export directory".to_owned())
-    } else {
-        Err(format!(
-            "Export name at RVA {} exceeds the {maximum_payload}-byte name allowance or is not NUL-terminated",
-            hex(u64::from(rva))
-        ))
-    }
+    Err(format!(
+        "String termination was not established within its {maximum_payload}-byte read allowance"
+    ))
 }
 
 fn table_entry_offset(base: usize, index: u32, width: usize) -> Result<usize, PeHardeningFailure> {
@@ -1236,7 +1227,11 @@ mod tests {
         assert!(exports.is_empty());
         assert_eq!(coverage.status, NativeExportsCoverageStatus::Partial);
         assert_eq!(issues[0].code, "malformed_entry");
-        assert!(issues[0].message.contains("inside the export directory"));
+        assert!(
+            issues[0].message.ends_with(
+                "String termination was not established within its 9-byte read allowance"
+            )
+        );
     }
 
     #[test]

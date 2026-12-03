@@ -143,10 +143,13 @@ fn malformed_and_non_native_signatures_are_typed_analysis_errors() {
             &CancellationSignal::new(),
         )
         .expect_err("unknown signatures are not dispatched to either parser");
-    assert!(matches!(
-        unknown.kind(),
-        AnalysisErrorKind::UnsupportedTarget(_)
-    ));
+    match unknown.kind() {
+        AnalysisErrorKind::UnsupportedTarget(error) => assert_eq!(
+            error.reason,
+            "Only PE and ELF images are supported; inspect Mach-O exports with inspect_macho"
+        ),
+        other => panic!("expected unsupported target, got {other:?}"),
+    }
 }
 
 #[test]
@@ -179,6 +182,81 @@ fn maps_pe_row_limit_to_upstream_capacity_refusal() {
         constraint
             .reason
             .starts_with(&format!("Selected artifact {path}: "))
+    );
+}
+
+#[test]
+fn maps_elf_row_limit_to_upstream_capacity_refusal() {
+    use rea_domain::native::native_exports::MAX_NATIVE_EXPORT_ROWS;
+    let directory = TempDir::new().expect("temporary directory");
+    let mut bytes = empty_elf64();
+    let count = MAX_NATIVE_EXPORT_ROWS + 1;
+    let table_size = count * 24;
+    let sections = 64 + table_size + 1;
+    bytes[40..48].copy_from_slice(
+        &u64::try_from(sections)
+            .expect("section offset fits")
+            .to_le_bytes(),
+    );
+    bytes[60..62].copy_from_slice(&3u16.to_le_bytes());
+    bytes.resize(sections + 3 * 64, 0);
+    let dynsym = sections + 64;
+    bytes[dynsym + 4..dynsym + 8].copy_from_slice(&11u32.to_le_bytes());
+    bytes[dynsym + 24..dynsym + 32].copy_from_slice(&64u64.to_le_bytes());
+    bytes[dynsym + 32..dynsym + 40].copy_from_slice(
+        &u64::try_from(table_size)
+            .expect("table size fits")
+            .to_le_bytes(),
+    );
+    bytes[dynsym + 40..dynsym + 44].copy_from_slice(&2u32.to_le_bytes());
+    bytes[dynsym + 56..dynsym + 64].copy_from_slice(&24u64.to_le_bytes());
+    let strings = sections + 128;
+    bytes[strings + 4..strings + 8].copy_from_slice(&3u32.to_le_bytes());
+    bytes[strings + 24..strings + 32].copy_from_slice(
+        &u64::try_from(64 + table_size)
+            .expect("offset fits")
+            .to_le_bytes(),
+    );
+    bytes[strings + 32..strings + 40].copy_from_slice(&1u64.to_le_bytes());
+    let path = write_image(&directory, "too-many-exports.so", &bytes);
+    let error = NativeExportsProvider
+        .inspect(
+            &InspectNativeExportsInput::new(&path),
+            &CancellationSignal::new(),
+        )
+        .expect_err("ELF rows above the limit must be refused");
+    let constraint = resource_constraint(&error);
+    assert_eq!(constraint.resource, ResourceKind::Capacity);
+    assert_eq!(
+        constraint.reported_limits,
+        Some(serde_json::Map::from_iter([
+            ("boundary".into(), serde_json::json!("structure")),
+            ("maximum".into(), serde_json::json!(MAX_NATIVE_EXPORT_ROWS)),
+        ])),
+        "ELF refusal must report the row maximum"
+    );
+}
+
+#[test]
+fn pe_unmapped_dll_name_reports_upstream_message() {
+    let directory = TempDir::new().expect("temporary directory");
+    let mut bytes = empty_pe32();
+    bytes[EXPORT_ENTRY..EXPORT_ENTRY + 4].copy_from_slice(&SECTION_RVA.to_le_bytes());
+    bytes[EXPORT_ENTRY + 4..EXPORT_ENTRY + 8].copy_from_slice(&40u32.to_le_bytes());
+    bytes[0x40c..0x410].copy_from_slice(&0x9000u32.to_le_bytes());
+    let path = write_image(&directory, "unmapped.exe", &bytes);
+    let report = NativeExportsProvider
+        .inspect(
+            &InspectNativeExportsInput::new(path),
+            &CancellationSignal::new(),
+        )
+        .expect("unmapped name produces partial report");
+    let NativeExports::Pe { issues, .. } = report else {
+        panic!("expected PE report")
+    };
+    assert_eq!(
+        issues[0].message,
+        "Export directory DLL name: String range is not file mapped"
     );
 }
 
