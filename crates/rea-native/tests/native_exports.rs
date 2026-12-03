@@ -288,3 +288,51 @@ fn maps_cancellation_and_file_size_refusals() {
         .expect_err("a cancelled stable read is refused");
     assert!(matches!(error.kind(), AnalysisErrorKind::Cancelled(_)));
 }
+
+#[test]
+fn elf_directory_limit_maps_to_structure_capacity_refusal() {
+    const DIRECTORY_BYTES: usize = 16 * 1024 * 1024;
+    let directory = TempDir::new().expect("temporary directory");
+    let mut bytes = empty_elf64();
+    let strings_at = 64 + 24;
+    let sections = strings_at + DIRECTORY_BYTES + 1;
+    bytes[40..48].copy_from_slice(&u64::try_from(sections).expect("offset fits").to_le_bytes());
+    bytes[60..62].copy_from_slice(&3u16.to_le_bytes());
+    bytes[62..64].copy_from_slice(&2u16.to_le_bytes());
+    bytes.resize(sections + 3 * 64, 0);
+    let dynsym = sections + 64;
+    bytes[dynsym + 4..dynsym + 8].copy_from_slice(&11u32.to_le_bytes());
+    bytes[dynsym + 24..dynsym + 32].copy_from_slice(&64u64.to_le_bytes());
+    bytes[dynsym + 32..dynsym + 40].copy_from_slice(&24u64.to_le_bytes());
+    bytes[dynsym + 40..dynsym + 44].copy_from_slice(&2u32.to_le_bytes());
+    bytes[dynsym + 56..dynsym + 64].copy_from_slice(&24u64.to_le_bytes());
+    let strings = sections + 128;
+    bytes[strings + 4..strings + 8].copy_from_slice(&3u32.to_le_bytes());
+    bytes[strings + 24..strings + 32].copy_from_slice(
+        &u64::try_from(strings_at)
+            .expect("offset fits")
+            .to_le_bytes(),
+    );
+    bytes[strings + 32..strings + 40].copy_from_slice(
+        &u64::try_from(DIRECTORY_BYTES + 1)
+            .expect("size fits")
+            .to_le_bytes(),
+    );
+    let path = write_image(&directory, "directory-limit.so", &bytes);
+    let error = NativeExportsProvider
+        .inspect(
+            &InspectNativeExportsInput::new(&path),
+            &CancellationSignal::new(),
+        )
+        .expect_err("oversized section-name table must be refused");
+    let constraint = resource_constraint(&error);
+    assert_eq!(constraint.resource, ResourceKind::Capacity);
+    assert_eq!(
+        constraint.reported_limits,
+        Some(serde_json::Map::from_iter([
+            ("boundary".into(), serde_json::json!("structure")),
+            ("maximum".into(), serde_json::json!(DIRECTORY_BYTES)),
+        ])),
+        "directory refusal must report the structure maximum"
+    );
+}

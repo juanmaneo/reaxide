@@ -11,7 +11,7 @@ use rea_domain::native::native_exports::{
 };
 
 use super::header::{ElfClass, Endian};
-use super::image::{ElfImageFailure, SectionRecord, read_elf_directory};
+use super::image::{ElfImageFailure, STRUCTURE_BYTES, SectionRecord, read_elf_directory};
 use super::section_names::{StringTableEntry, observe_string_table_entry};
 
 const SHT_STRTAB: u32 = 3;
@@ -982,9 +982,11 @@ fn hex(value: u64) -> String {
 
 fn map_directory_failure(error: ElfImageFailure) -> ElfExportsFailure {
     match error {
-        ElfImageFailure::Malformed(message) | ElfImageFailure::Structure(message) => {
-            ElfExportsFailure::Malformed(message)
-        }
+        ElfImageFailure::Malformed(message) => ElfExportsFailure::Malformed(message),
+        ElfImageFailure::Structure(message) => ElfExportsFailure::Limit {
+            maximum: STRUCTURE_BYTES,
+            message,
+        },
     }
 }
 
