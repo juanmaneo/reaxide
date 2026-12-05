@@ -159,6 +159,17 @@ pub enum StreamFailure<E> {
     Visit(E),
 }
 
+/// Failure while inspecting a stable descriptor with caller-owned range reads.
+#[derive(Debug, thiserror::Error)]
+pub enum StableHandleError<E> {
+    /// Admission or final identity validation failed.
+    #[error(transparent)]
+    Read(#[from] StableReadError),
+    /// The inspection callback refused to produce a result.
+    #[error("stable artifact inspection failed")]
+    Inspect(E),
+}
+
 /// Read one bounded regular file and reject replacement or in-place changes.
 ///
 /// The path is examined without following a final symlink, opened with
@@ -267,6 +278,25 @@ pub fn stream_stable_artifact<E>(
     }
     verify_unchanged(path, &admitted, count, signal).map_err(StreamFailure::Read)?;
     Ok(Sha256Digest::finish(hasher))
+}
+
+/// Inspect an admitted file through its identity-checked descriptor.
+///
+/// The callback owns bounded positional reads via [`crate::read_file_handle_range`]
+/// and must read/hash the complete declared size before returning a report. The
+/// selected path and descriptor are validated before the callback and checked
+/// again before its result is published.
+pub fn with_stable_artifact_handle<E, T>(
+    path: &Path,
+    maximum_bytes: u64,
+    signal: &CancellationSignal,
+    inspect: impl FnOnce(&File, u64) -> Result<T, E>,
+) -> Result<T, StableHandleError<E>> {
+    let admitted = admit(path, Some(maximum_bytes), signal)?;
+    let size = admitted.initial.len();
+    let result = inspect(&admitted.file, size).map_err(StableHandleError::Inspect)?;
+    verify_unchanged(path, &admitted, size, signal)?;
+    Ok(result)
 }
 
 /// A descriptor admitted as the selected regular file, with the metadata it
