@@ -105,6 +105,13 @@ pub const NATIVE_EXPORTS_PROVIDER: ProviderIdentity = ProviderIdentity {
     version: "1",
 };
 
+/// Portable, execution-free Electron fuse-wire decoding.
+pub const ELECTRON_FUSES_PROVIDER: ProviderIdentity = ProviderIdentity {
+    id: "electron-fuses",
+    name: "REA Electron fuse reader",
+    version: "1",
+};
+
 /// Portable, execution-free cargo-auditable Rust dependency metadata decoding.
 pub const RUST_BINARY_PROVIDER: ProviderIdentity = ProviderIdentity {
     id: "rust-auditable",

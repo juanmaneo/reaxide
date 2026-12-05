@@ -215,6 +215,7 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
             "inspect_pe_load_config",
             "inspect_pe_resources",
             "inspect_native_exports",
+            "inspect_electron_fuses",
             "inspect_go_binary",
             "inspect_rust_binary",
         ]
@@ -243,6 +244,7 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
                     | "inspect_rust_binary"
                     | "inspect_byte_entropy"
                     | "inspect_native_exports"
+                    | "inspect_electron_fuses"
             )
         ) {
             assert_eq!(
@@ -282,14 +284,15 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
             .len(),
         2
     );
-    assert_eq!(tools[10]["title"], "Inspect Go Binary");
-    assert_eq!(tools[11]["title"], "Inspect Rust Binary");
+    assert_eq!(tools[10]["title"], "Inspect Electron Fuses");
+    assert_eq!(tools[11]["title"], "Inspect Go Binary");
+    assert_eq!(tools[12]["title"], "Inspect Rust Binary");
     assert_eq!(
-        tools[11]["inputSchema"]["properties"]["architecture"]["enum"],
+        tools[12]["inputSchema"]["properties"]["architecture"]["enum"],
         json!(["x86", "x86_64", "arm", "arm64"])
     );
-    assert!(tools[11]["inputSchema"]["properties"]["detail"].is_null());
-    assert!(tools[11]["inputSchema"]["properties"]["view"].is_null());
+    assert!(tools[12]["inputSchema"]["properties"]["detail"].is_null());
+    assert!(tools[12]["inputSchema"]["properties"]["view"].is_null());
     assert_eq!(
         tools[1]["inputSchema"]["properties"]["max_threads"]["default"],
         256
@@ -406,11 +409,11 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
         })
     );
     assert_eq!(
-        tools[10]["inputSchema"]["properties"]["architecture"]["enum"],
+        tools[11]["inputSchema"]["properties"]["architecture"]["enum"],
         json!(["x86", "x86_64", "arm", "arm64"])
     );
     assert!(
-        tools[10]["inputSchema"]["properties"]
+        tools[11]["inputSchema"]["properties"]
             .get("max_file_bytes")
             .is_none()
     );

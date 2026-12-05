@@ -9,6 +9,7 @@
 pub mod apple_ips;
 mod artifact_read;
 pub mod byte_entropy;
+pub mod electron_fuses;
 pub mod elf;
 pub mod erlang;
 mod go_binary_provider;
@@ -19,6 +20,7 @@ mod native_exports;
 pub mod pe;
 pub mod rust_binary;
 
+pub use electron_fuses::ElectronFuseProvider;
 pub use go_binary_provider::GoBinaryProvider;
 pub use macho_go_build_info::parse_macho_go_build_info;
 pub use native_exports::NativeExportsProvider;

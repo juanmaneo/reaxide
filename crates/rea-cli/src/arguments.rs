@@ -28,6 +28,8 @@ pub enum Command {
     InspectAppleIps(InspectAppleIpsArguments),
     /// Inspect ELF PT_NOTE and SHT_NOTE identities without executing the image
     InspectElfNotes(InspectElfNotesArguments),
+    /// Inspect Electron fuse wires without modifying or launching the target
+    InspectElectronFuses(InspectElectronFusesArguments),
     /// Inspect Linux kernel module metadata without executing the module
     InspectKernelModule(InspectKernelModuleArguments),
     /// Inspect a PE or ELF image's export table without executing it
@@ -89,6 +91,13 @@ pub struct InspectElfNotesArguments {
     /// budget fails without partial success
     #[arg(long)]
     pub max_entries: Option<String>,
+}
+
+/// Arguments of `inspect-electron-fuses`.
+#[derive(Debug, Args)]
+pub struct InspectElectronFusesArguments {
+    /// Local Electron executable, Electron Framework binary, or macOS .app bundle
+    pub path: String,
 }
 
 /// Arguments of `inspect-kernel-module`.

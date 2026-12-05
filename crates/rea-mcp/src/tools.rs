@@ -7,7 +7,8 @@
 //! result shapes.
 
 use rea_application::binary_diagnostics::{
-    apple_ips::AppleIpsService, byte_entropy::ByteEntropyService, elf_notes::ElfNotesService,
+    apple_ips::AppleIpsService, byte_entropy::ByteEntropyService,
+    electron_fuses::ElectronFuseService, elf_notes::ElfNotesService,
     hardening::BinaryHardeningService, kernel_module::KernelModuleService,
     native_exports::NativeExportsService, pe_imports::PeImportsService,
     pe_load_config::PeLoadConfigService, pe_resources::PeResourcesService,
@@ -63,6 +64,7 @@ use rea_domain::native::pe_resources::{
     DEFAULT_INSPECT_PE_DIRECTORY_ENTRIES, DEFAULT_INSPECT_PE_FILE_BYTES,
     MAX_INSPECT_PE_DIRECTORY_ENTRIES, MAX_INSPECT_PE_FILE_BYTES,
 };
+use rea_native::ElectronFuseProvider;
 use rea_native::GoBinaryProvider;
 use rea_native::NativeExportsProvider;
 use rea_native::RustBinaryProvider;
@@ -97,7 +99,7 @@ struct Tool {
 
 const FILE_BYTES_DESCRIPTION: &str = "Maximum stable artifact bytes to read (default 64 MiB)";
 
-const TOOLS: [Tool; 12] = [
+const TOOLS: [Tool; 13] = [
     Tool {
         name: "inspect_elf_notes",
         description: "Inspect one explicit local ELF32/ELF64 image's PT_NOTE program headers and SHT_NOTE sections without executing it or opening a disassembler. Returns note-table file ranges, owners, types, descriptor SHA-256 and hex previews, plus GNU build-id, ABI-tag and gold-version fields and Linux CORE process, mapping, signal, and auxv notes when those descriptors match. A missing table is observed absence of those declarations, not proof the image never carried notes in another container. Reads a stable regular file; malformed ELF headers, truncated notes and exhausted budgets return no partial success. Portable on supported Node hosts; no debug package or catalog is required.",
@@ -410,6 +412,14 @@ const TOOLS: [Tool; 12] = [
         run: run_native_exports,
     },
     Tool {
+        name: "inspect_electron_fuses",
+        description: "Inspect one explicit local Electron executable, Electron Framework binary, or macOS .app bundle without executing or modifying it. Returns the complete SHA-256, file-absolute sentinel offsets, per-slice fuse bytes, version-1 implications, and limitations. Reads at most 1 GiB using 256 KiB search windows and retains at most 32 sentinels per slice. Windows path semantics are unsupported.",
+        path_description: "Absolute filesystem path to an Electron executable, Electron Framework binary, or macOS .app bundle",
+        integers: &[],
+        architecture: false,
+        run: run_electron_fuses,
+    },
+    Tool {
         name: "inspect_go_binary",
         description: "Inspect embedded Go compiler, module and build settings in one explicit local ELF, PE, thin Mach-O or caller-selected universal Mach-O slice. Reads stable bytes without installing Go, opening a disassembler, executing the target, writing temporary files or accessing the network. Preserves the original artifact identity and file-relative build-info ranges; absent metadata does not establish that the image is not Go.",
         path_description: "Absolute filesystem path to a Go executable or library",
@@ -495,6 +505,13 @@ fn run_native_exports(
     signal: &CancellationSignal,
 ) -> Result<Evidence, AnalysisError> {
     NativeExportsService::new(NativeExportsProvider).inspect(arguments, signal)
+}
+
+fn run_electron_fuses(
+    arguments: Option<&Value>,
+    signal: &CancellationSignal,
+) -> Result<Evidence, AnalysisError> {
+    ElectronFuseService::new(ElectronFuseProvider).inspect(arguments, signal)
 }
 
 fn run_go_binary(

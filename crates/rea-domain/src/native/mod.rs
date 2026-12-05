@@ -5,6 +5,7 @@
 pub mod apple_ips;
 pub mod binary_hardening;
 pub mod byte_entropy;
+pub mod electron_fuses;
 pub mod elf;
 pub mod elf_notes;
 pub mod kernel_module;
