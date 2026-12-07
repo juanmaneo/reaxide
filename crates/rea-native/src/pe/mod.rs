@@ -2,6 +2,9 @@
 //!
 //! Readers parse already-admitted bytes and never execute or modify the image.
 
+mod certificates;
+mod certificates_asn1;
+mod certificates_provider;
 mod exports;
 mod go_build_info;
 mod hardening;
@@ -11,6 +14,7 @@ mod load_config_provider;
 mod resources;
 mod resources_provider;
 
+pub use certificates_provider::PeCertificatesProvider;
 pub(crate) use exports::parse_pe_exports;
 pub use exports::{PeExportsFailure, PeExportsLimitBoundary};
 pub use go_build_info::parse_pe_go_build_info;

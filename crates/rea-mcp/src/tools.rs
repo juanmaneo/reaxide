@@ -10,8 +10,9 @@ use rea_application::binary_diagnostics::{
     apple_ips::AppleIpsService, byte_entropy::ByteEntropyService,
     electron_fuses::ElectronFuseService, elf_notes::ElfNotesService,
     hardening::BinaryHardeningService, kernel_module::KernelModuleService,
-    native_exports::NativeExportsService, pe_imports::PeImportsService,
-    pe_load_config::PeLoadConfigService, pe_resources::PeResourcesService,
+    native_exports::NativeExportsService, pe_certificates::PeCertificatesService,
+    pe_imports::PeImportsService, pe_load_config::PeLoadConfigService,
+    pe_resources::PeResourcesService,
 };
 use rea_application::erlang::beam::BeamService;
 use rea_application::go::binary::GoBinaryService;
@@ -50,6 +51,10 @@ use rea_domain::native::kernel_module::{
 use rea_domain::native::native_exports::{
     DEFAULT_INSPECT_NATIVE_EXPORTS_FILE_BYTES, MAX_INSPECT_NATIVE_EXPORTS_FILE_BYTES,
 };
+use rea_domain::native::pe_certificates::{
+    DEFAULT_INSPECT_PE_CERTIFICATE_ENTRIES, DEFAULT_INSPECT_PE_CERTIFICATE_FILE_BYTES,
+    MAX_INSPECT_PE_CERTIFICATE_ENTRIES, MAX_INSPECT_PE_CERTIFICATE_FILE_BYTES,
+};
 use rea_domain::native::pe_imports::{
     DEFAULT_INSPECT_PE_IMPORT_DLLS, DEFAULT_INSPECT_PE_IMPORT_FILE_BYTES,
     DEFAULT_INSPECT_PE_IMPORT_FUNCTIONS, MAX_INSPECT_PE_IMPORT_DLLS,
@@ -72,7 +77,9 @@ use rea_native::apple_ips::AppleIpsProvider;
 use rea_native::byte_entropy::ByteEntropyProvider;
 use rea_native::elf::{BinaryHardeningProvider, ElfNotesProvider, KernelModuleProvider};
 use rea_native::erlang::BeamProvider;
-use rea_native::pe::{PeImportsProvider, PeLoadConfigProvider, PeResourcesProvider};
+use rea_native::pe::{
+    PeCertificatesProvider, PeImportsProvider, PeLoadConfigProvider, PeResourcesProvider,
+};
 use serde_json::{Value, json};
 
 use crate::protocol::RpcError;
@@ -99,7 +106,7 @@ struct Tool {
 
 const FILE_BYTES_DESCRIPTION: &str = "Maximum stable artifact bytes to read (default 64 MiB)";
 
-const TOOLS: [Tool; 13] = [
+const TOOLS: [Tool; 14] = [
     Tool {
         name: "inspect_elf_notes",
         description: "Inspect one explicit local ELF32/ELF64 image's PT_NOTE program headers and SHT_NOTE sections without executing it or opening a disassembler. Returns note-table file ranges, owners, types, descriptor SHA-256 and hex previews, plus GNU build-id, ABI-tag and gold-version fields and Linux CORE process, mapping, signal, and auxv notes when those descriptors match. A missing table is observed absence of those declarations, not proof the image never carried notes in another container. Reads a stable regular file; malformed ELF headers, truncated notes and exhausted budgets return no partial success. Portable on supported Node hosts; no debug package or catalog is required.",
@@ -396,6 +403,33 @@ const TOOLS: [Tool; 13] = [
         run: run_pe_resources,
     },
     Tool {
+        name: "inspect_pe_certificates",
+        description: "Inspect one explicit local PE32/PE32+ image's IMAGE_DIRECTORY_ENTRY_SECURITY table without executing it, verifying signatures or opening a disassembler. Returns WIN_CERTIFICATE file ranges, types and payload SHA-256, plus structurally decoded PKCS#7 signedData digest algorithms, embedded X.509 serial/issuer/subject/validity fields and signer identifiers, including a subject key identifier, when type 2 is present. A missing directory is observed absence of that table, not proof the image is unsigned in every catalog or overlay sense. Authenticode digest coverage, chain validity and timestamp trust remain unobserved. Reads a stable regular file; malformed PE headers, truncated WIN_CERTIFICATE entries, X.509 certificates missing subjectPublicKeyInfo or signatureValue, and non-signedData PKCS#7 return no partial success. Complete output only.",
+        path_description: "Absolute filesystem path to a PE32/PE32+ image",
+        integers: &[
+            (
+                "max_file_bytes",
+                IntegerMember {
+                    minimum: 64,
+                    maximum: MAX_INSPECT_PE_CERTIFICATE_FILE_BYTES,
+                    default: Some(DEFAULT_INSPECT_PE_CERTIFICATE_FILE_BYTES),
+                    description: FILE_BYTES_DESCRIPTION,
+                },
+            ),
+            (
+                "max_entries",
+                IntegerMember {
+                    minimum: 1,
+                    maximum: MAX_INSPECT_PE_CERTIFICATE_ENTRIES,
+                    default: Some(DEFAULT_INSPECT_PE_CERTIFICATE_ENTRIES),
+                    description: "Maximum WIN_CERTIFICATE entries to examine; exceeding the budget fails without partial success",
+                },
+            ),
+        ],
+        architecture: false,
+        run: run_pe_certificates,
+    },
+    Tool {
         name: "inspect_native_exports",
         description: "Inspect one explicit local PE or ELF image's export table without executing it or opening an engine. Returns PE names, ordinals, addresses and forwarders or ELF defined dynamic symbols and versions. Coverage can be partial or unsupported; an empty complete inventory means no exports were declared. Mach-O exports use inspect_macho. Complete output only; summary detail and retained views are not available.",
         path_description: "Absolute filesystem path to a PE or ELF image",
@@ -498,6 +532,13 @@ fn run_pe_resources(
     signal: &CancellationSignal,
 ) -> Result<Evidence, AnalysisError> {
     PeResourcesService::new(PeResourcesProvider).inspect(arguments, signal)
+}
+
+fn run_pe_certificates(
+    arguments: Option<&Value>,
+    signal: &CancellationSignal,
+) -> Result<Evidence, AnalysisError> {
+    PeCertificatesService::new(PeCertificatesProvider).inspect(arguments, signal)
 }
 
 fn run_native_exports(

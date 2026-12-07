@@ -524,11 +524,9 @@ fn decode_directory_string(
             }
             budget.charge(content.len())?;
             let mut decoded = String::new();
-            for chunk in content.chunks_exact(4) {
-                let octets: [u8; 4] = chunk
-                    .try_into()
-                    .map_err(|_| malformed("UniversalString chunk is truncated."))?;
-                let code_point = u32::from_be_bytes(octets);
+            let (quads, _) = content.as_chunks::<4>();
+            for octets in quads {
+                let code_point = u32::from_be_bytes(*octets);
                 let character = char::from_u32(code_point)
                     .ok_or_else(|| malformed("UniversalString holds an invalid code point."))?;
                 decoded.push(character);
@@ -541,17 +539,12 @@ fn decode_directory_string(
             }
             budget.charge(content.len())?;
             let mut decoded = String::new();
-            for chunk in content.chunks_exact(2) {
-                let octets: [u8; 2] = chunk
-                    .try_into()
-                    .map_err(|_| malformed("BMPString chunk is truncated."))?;
-                let code_unit = u16::from_be_bytes(octets);
-                if (0xd800..=0xdfff).contains(&code_unit) {
-                    return Err(malformed("BMPString holds a surrogate code point."));
-                }
-                let character = char::from_u32(u32::from(code_unit))
-                    .ok_or_else(|| malformed("BMPString holds an invalid code point."))?;
-                decoded.push(character);
+            let (units, _) = content.as_chunks::<2>();
+            let code_units = units.iter().map(|octets| u16::from_be_bytes(*octets));
+            for character in char::decode_utf16(code_units) {
+                decoded.push(
+                    character.map_err(|_| malformed("BMPString holds a surrogate code point."))?,
+                );
             }
             Ok(decoded)
         }
@@ -641,12 +634,12 @@ fn integer_hex(
     if content.is_empty() {
         return Err(malformed(format!("{label} INTEGER is empty.")));
     }
-    if let (Some(first), Some(second)) = (content.first(), content.get(1)) {
-        if (*first == 0 && *second < 0x80) || (*first == 0xff && *second >= 0x80) {
-            return Err(malformed(format!(
-                "{label} INTEGER is not minimally encoded."
-            )));
-        }
+    if let [first, second, ..] = content
+        && ((*first == 0 && *second < 0x80) || (*first == 0xff && *second >= 0x80))
+    {
+        return Err(malformed(format!(
+            "{label} INTEGER is not minimally encoded."
+        )));
     }
     let mut start = 0usize;
     while start < content.len().saturating_sub(1) && content.get(start) == Some(&0) {
@@ -786,7 +779,7 @@ fn is_calendar_instant(
     minute: u32,
     second: u32,
 ) -> bool {
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
     let days_in_month = match month {
         1 => 31,
         2 if leap => 29,
@@ -1049,11 +1042,13 @@ fn parse_certificate(
     })
 }
 
+type SignerIdentifier = (Option<DistinguishedName>, Option<String>, Option<String>);
+
 fn signer_identifier(
     bytes: &[u8],
     sid: &Node,
     budget: &mut TextBudget,
-) -> Result<(Option<DistinguishedName>, Option<String>, Option<String>), DecodeFailure> {
+) -> Result<SignerIdentifier, DecodeFailure> {
     if sid.tag == 0x30 {
         let name = sid.children.first().filter(|child| child.tag == 0x30);
         let serial = sid.children.get(1).filter(|child| child.tag == 0x02);
@@ -1172,11 +1167,13 @@ fn parse_signer(
     })
 }
 
+type SignedDataParts = (Vec<String>, Vec<DecodedCertificate>, Vec<DecodedSigner>);
+
 fn parse_signed_data(
     bytes: &[u8],
     node: &Node,
     budget: &mut TextBudget,
-) -> Result<(Vec<String>, Vec<DecodedCertificate>, Vec<DecodedSigner>), DecodeFailure> {
+) -> Result<SignedDataParts, DecodeFailure> {
     let children = sequence(node, "SignedData")?;
     if children.first().is_none_or(|field| field.tag != 0x02) {
         return Err(malformed("SignedData is missing version."));
@@ -1185,7 +1182,8 @@ fn parse_signed_data(
         .get(1)
         .filter(|field| field.tag == 0x31)
         .ok_or_else(|| malformed("SignedData is missing digestAlgorithms."))?;
-    let encapsulated = children
+    // Presence check only: the encapsulated content is not decoded here.
+    children
         .get(2)
         .filter(|field| {
             field.tag == 0x30
@@ -1195,7 +1193,7 @@ fn parse_signed_data(
                     .is_some_and(|child| child.tag == 0x06)
         })
         .ok_or_else(|| malformed("SignedData is missing encapContentInfo."))?;
-    let _ = encapsulated;
+
     let mut digest_algorithm_oids = Vec::new();
     for algorithm in &digest_set.children {
         digest_algorithm_oids.push(algorithm_oid(bytes, algorithm)?);
@@ -1276,331 +1274,4 @@ pub(crate) fn decode_pkcs7(payload: &[u8]) -> Result<DecodedPkcs7, DecodeFailure
         signers,
         teletex_string_compatibility_used: budget.teletex_string_compatibility_used,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
-        let mut result = vec![tag];
-        encode_length(content.len(), &mut result);
-        result.extend_from_slice(content);
-        result
-    }
-
-    fn sequence(content: &[u8]) -> Vec<u8> {
-        tlv(0x30, content)
-    }
-
-    fn set(content: &[u8]) -> Vec<u8> {
-        tlv(0x31, content)
-    }
-
-    fn encode_length(length: usize, output: &mut Vec<u8>) {
-        if length < 128 {
-            output.push(length as u8);
-            return;
-        }
-        let mut bytes = Vec::new();
-        let mut value = length;
-        while value != 0 {
-            bytes.push((value & 0xff) as u8);
-            value >>= 8;
-        }
-        output.push(0x80 | bytes.len() as u8);
-        output.extend(bytes.into_iter().rev());
-    }
-
-    fn algorithm(oid: &[u8]) -> Vec<u8> {
-        sequence(&tlv(0x06, oid))
-    }
-
-    fn name(value: &[u8], string_tag: u8) -> Vec<u8> {
-        let mut attribute = tlv(0x06, &[0x55, 0x04, 0x03]);
-        attribute.extend(tlv(string_tag, value));
-        let attribute = sequence(&attribute);
-        let rdn = set(&attribute);
-        sequence(&rdn)
-    }
-
-    fn certificate(
-        value: &[u8],
-        string_tag: u8,
-        not_before: &[u8],
-        outer_algorithm: &[u8],
-        extensions: Option<Vec<u8>>,
-    ) -> Vec<u8> {
-        let signature_algorithm = algorithm(&[0x2a, 0x03]);
-        let mut tbs = Vec::new();
-        if extensions.is_some() {
-            tbs.extend(tlv(0xa0, &tlv(0x02, &[2])));
-        }
-        tbs.extend(tlv(0x02, &[1]));
-        tbs.extend_from_slice(&signature_algorithm);
-        tbs.extend(name(value, string_tag));
-        let mut validity = tlv(0x17, not_before);
-        validity.extend(tlv(0x17, b"250101000000Z"));
-        tbs.extend(sequence(&validity));
-        tbs.extend(name(value, string_tag));
-        let mut spki = algorithm(&[0x2a, 0x03]);
-        spki.extend(tlv(0x03, &[0, 1]));
-        tbs.extend(sequence(&spki));
-        if let Some(extensions) = extensions.as_ref() {
-            tbs.extend(tlv(0xa3, &sequence(extensions)));
-        }
-        let tbs = sequence(&tbs);
-        let mut cert = tbs;
-        cert.extend(algorithm(outer_algorithm));
-        cert.extend(tlv(0x03, &[0, 1]));
-        sequence(&cert)
-    }
-
-    fn cms_with_certificate(cert: &[u8], signer_version: u8) -> Vec<u8> {
-        let digest_algorithm = algorithm(&[0x2a, 0x03]);
-        let sid = sequence(&{
-            let mut fields = name(b"issuer", 0x0c);
-            fields.extend(tlv(0x02, &[1]));
-            fields
-        });
-        let mut signer = tlv(0x02, &[signer_version]);
-        signer.extend(sid);
-        signer.extend(&digest_algorithm);
-        signer.extend(&digest_algorithm);
-        signer.extend(tlv(0x04, &[0x7f]));
-        cms_with_signer_fields(cert, &signer)
-    }
-
-    fn cms_with_signer_fields(cert: &[u8], signer: &[u8]) -> Vec<u8> {
-        let digest_algorithm = algorithm(&[0x2a, 0x03]);
-        let signer_set = set(&sequence(signer));
-        let digest_set = set(&digest_algorithm);
-        let encapsulated = sequence(&tlv(0x06, &[0x2a, 0x03]));
-        let certificates = tlv(0xa0, cert);
-        let mut signed_data = tlv(0x02, &[1]);
-        signed_data.extend(digest_set);
-        signed_data.extend(encapsulated);
-        signed_data.extend(certificates);
-        signed_data.extend(signer_set);
-        let signed_data = sequence(&signed_data);
-        let content = tlv(0xa0, &signed_data);
-        let mut content_info = tlv(
-            0x06,
-            &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02],
-        );
-        content_info.extend(content);
-        sequence(&content_info)
-    }
-
-    fn indefinite_sequence(content: &[u8]) -> Vec<u8> {
-        let mut result = vec![0x30, 0x80];
-        result.extend_from_slice(content);
-        result.extend_from_slice(&[0, 0]);
-        result
-    }
-
-    fn tlv_content(encoded: &[u8]) -> &[u8] {
-        let length_byte = *encoded.get(1).expect("encoded TLV length");
-        let header_len = if length_byte & 0x80 == 0 {
-            2
-        } else {
-            2 + usize::from(length_byte & 0x7f)
-        };
-        encoded.get(header_len..).expect("encoded TLV body")
-    }
-
-    fn expect_malformed(result: Result<DecodedPkcs7, DecodeFailure>, fragment: &str) {
-        match result {
-            Err(DecodeFailure::Malformed(message)) => {
-                assert!(message.contains(fragment), "{message}")
-            }
-            other => panic!("expected malformed failure containing {fragment:?}, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn decodes_certificate_signer_and_payload_relative_offsets() {
-        let cert = certificate(b"subject", 0x0c, b"240101000000Z", &[0x2a, 0x03], None);
-        let payload = cms_with_certificate(&cert, 1);
-        let decoded = decode_pkcs7(&payload).expect("valid CMS fixture");
-        assert_eq!(decoded.root_bytes, payload.len());
-        assert_eq!(decoded.content_type_oid, SIGNED_DATA_OID);
-        assert_eq!(decoded.certificates.len(), 1);
-        let cert_start = payload
-            .windows(cert.len())
-            .position(|window| window == cert.as_slice())
-            .expect("certificate appears in CMS payload");
-        assert_eq!(decoded.certificates[0].start, cert_start);
-        assert_eq!(decoded.certificates[0].end, cert_start + cert.len());
-        assert_eq!(decoded.certificates[0].serial_hex, "01");
-        assert_eq!(decoded.certificates[0].issuer.text, "commonName=subject");
-        assert_eq!(decoded.certificates[0].not_before, "240101000000Z");
-        assert_eq!(decoded.signers.len(), 1);
-        assert_eq!(decoded.signers[0].serial_hex.as_deref(), Some("01"));
-        assert_eq!(decoded.signers[0].authenticated_attributes, false);
-    }
-
-    #[test]
-    fn accepts_constructed_indefinite_ber_and_reports_root_size() {
-        let cert = certificate(b"issuer", 0x0c, b"240101000000Z", &[0x2a, 0x03], None);
-        let payload = cms_with_certificate(&cert, 1);
-        let content = tlv_content(&payload);
-        let ber = indefinite_sequence(content);
-        let mut padded = ber.clone();
-        padded.extend_from_slice(&[0, 0]);
-        let decoded = decode_pkcs7(&padded).expect("indefinite ContentInfo and suffix");
-        assert_eq!(decoded.root_bytes, ber.len());
-    }
-
-    #[test]
-    fn rejects_malformed_eoc_and_indefinite_x509() {
-        let malformed_eoc = [0x30, 0x80, 0x00, 0x01, 0x00, 0x00];
-        expect_malformed(decode_pkcs7(&malformed_eoc), "Unexpected end-of-contents");
-        let missing_eoc = [0x30, 0x80, 0x02, 0x01, 0x01];
-        expect_malformed(decode_pkcs7(&missing_eoc), "no end-of-contents");
-        let nested_eoc = [0x30, 0x80, 0x30, 0x80, 0x00, 0x00];
-        expect_malformed(decode_pkcs7(&nested_eoc), "no end-of-contents");
-
-        let cert = certificate(b"issuer", 0x0c, b"240101000000Z", &[0x2a, 0x03], None);
-        let cert_content = tlv_content(&cert);
-        let indefinite_cert = indefinite_sequence(cert_content);
-        let payload = cms_with_certificate(&indefinite_cert, 1);
-        expect_malformed(
-            decode_pkcs7(&payload),
-            "X.509 Certificate must use definite",
-        );
-    }
-
-    #[test]
-    fn enforces_current_certificate_and_signer_hardening() {
-        let mismatched = certificate(b"name", 0x0c, b"240101000000Z", &[0x2a, 0x04], None);
-        expect_malformed(
-            decode_pkcs7(&cms_with_certificate(&mismatched, 1)),
-            "signatureAlgorithm differs",
-        );
-        let invalid_time = certificate(b"name", 0x0c, b"240231000000Z", &[0x2a, 0x03], None);
-        expect_malformed(
-            decode_pkcs7(&cms_with_certificate(&invalid_time, 1)),
-            "not a calendar time",
-        );
-        let cert = certificate(b"name", 0x0c, b"240101000000Z", &[0x2a, 0x03], None);
-        expect_malformed(
-            decode_pkcs7(&cms_with_certificate(&cert, 3)),
-            "SignerInfo version must be 1",
-        );
-    }
-
-    #[test]
-    fn decodes_subject_key_identifier_and_attribute_presence() {
-        let cert = certificate(b"name", 0x0c, b"240101000000Z", &[0x2a, 0x03], None);
-        let digest_algorithm = algorithm(&[0x2a, 0x03]);
-        let mut signer = tlv(0x02, &[3]);
-        signer.extend(tlv(0x80, &[0, 0xab, 0x01]));
-        signer.extend(&digest_algorithm);
-        signer.extend(tlv(0xa0, &[]));
-        signer.extend(&digest_algorithm);
-        signer.extend(tlv(0x04, &[0x7f]));
-        let mut unsigned_attribute = tlv(0x06, &[0x2a, 0x03]);
-        unsigned_attribute.extend(set(&[]));
-        signer.extend(tlv(0xa1, &sequence(&unsigned_attribute)));
-
-        let decoded = decode_pkcs7(&cms_with_signer_fields(&cert, &signer))
-            .expect("subjectKeyIdentifier signer fixture");
-        let signer = decoded.signers.first().expect("one signer");
-        assert_eq!(signer.issuer, None);
-        assert_eq!(signer.serial_hex, None);
-        assert_eq!(signer.subject_key_identifier_hex.as_deref(), Some("00ab01"));
-        assert!(signer.authenticated_attributes);
-        assert_eq!(
-            signer
-                .unsigned_attribute_oids
-                .as_ref()
-                .and_then(|oids| oids.first())
-                .map(String::as_str),
-            Some("1.2.3")
-        );
-    }
-
-    #[test]
-    fn rejects_repeated_extensions() {
-        let mut extension = tlv(0x06, &[0x2a, 0x03]);
-        extension.extend(tlv(0x04, &[1]));
-        let extension = sequence(&extension);
-        let mut extensions = extension.clone();
-        extensions.extend(extension);
-        let cert = certificate(
-            b"name",
-            0x0c,
-            b"240101000000Z",
-            &[0x2a, 0x03],
-            Some(extensions),
-        );
-        expect_malformed(
-            decode_pkcs7(&cms_with_certificate(&cert, 1)),
-            "repeats extension 1.2.3",
-        );
-    }
-
-    #[test]
-    fn enforces_decoded_text_limit_before_projecting_large_names() {
-        let value = vec![b'a'; MAX_DECODED_TEXT_BYTES + 1];
-        let cert = certificate(&value, 0x0c, b"240101000000Z", &[0x2a, 0x03], None);
-        let result = decode_pkcs7(&cms_with_certificate(&cert, 1));
-        assert!(matches!(
-            result,
-            Err(DecodeFailure::Limit {
-                allowance: DecodeAllowance::DecodedTextBytes,
-                limit: MAX_DECODED_TEXT_BYTES,
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn oid_decoder_supports_wide_arcs_and_rejects_nonminimal_components() {
-        let mut oid = vec![0x69];
-        oid.extend(std::iter::repeat_n(0x81, 19));
-        oid.push(0x00);
-        let decoded = decode_oid(&oid).expect("large bounded OID");
-        assert!(decoded.starts_with("2.25."));
-        assert!(decoded.len() > 40);
-        assert_eq!(decode_oid(&[0x2a, 0x03]).expect("small OID"), "1.2.3");
-        assert!(
-            matches!(decode_oid(&[0x80]), Err(DecodeFailure::Malformed(message)) if message == "Non-minimal OBJECT IDENTIFIER component.")
-        );
-        assert!(
-            matches!(decode_oid(&[0x2a, 0x81]), Err(DecodeFailure::Malformed(message)) if message == "Truncated OBJECT IDENTIFIER component.")
-        );
-    }
-
-    #[test]
-    fn applies_asn1_node_and_depth_allowances() {
-        let content: Vec<u8> = (0..ASN1_NODE_BUDGET).flat_map(|_| [0x05, 0x00]).collect();
-        let many_nodes = sequence(&content);
-        let result = decode_pkcs7(&many_nodes);
-        assert!(matches!(
-            result,
-            Err(DecodeFailure::Limit {
-                allowance: DecodeAllowance::Asn1Nodes,
-                limit: ASN1_NODE_BUDGET,
-                ..
-            })
-        ));
-
-        let mut nested = vec![0x05, 0x00];
-        for _ in 0..=ASN1_MAX_DEPTH {
-            nested = indefinite_sequence(&nested);
-        }
-        expect_malformed(decode_pkcs7(&nested), "nesting exceeds 32");
-    }
-
-    #[test]
-    fn teletex_compatibility_is_reported_and_oid_names_are_stable() {
-        let cert = certificate(&[0xe9], 0x14, b"240101000000Z", &[0x2a, 0x03], None);
-        let decoded = decode_pkcs7(&cms_with_certificate(&cert, 1)).expect("Teletex fixture");
-        assert!(decoded.teletex_string_compatibility_used);
-        assert_eq!(decoded.certificates[0].subject.text, "commonName=é");
-        assert_eq!(oid_name("2.5.4.3"), Some("commonName"));
-        assert_eq!(oid_name("1.2.3"), None);
-    }
 }

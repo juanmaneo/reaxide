@@ -98,6 +98,13 @@ pub const PE_RESOURCES_PROVIDER: ProviderIdentity = ProviderIdentity {
     version: "1",
 };
 
+/// Portable, execution-free PE Authenticode certificate-table decoding.
+pub const PE_CERTIFICATES_PROVIDER: ProviderIdentity = ProviderIdentity {
+    id: "rea-pe-certificates",
+    name: "REA PE certificate parser",
+    version: "1",
+};
+
 /// Portable, execution-free PE and ELF export-table decoding.
 pub const NATIVE_EXPORTS_PROVIDER: ProviderIdentity = ProviderIdentity {
     id: "rea-native-exports",

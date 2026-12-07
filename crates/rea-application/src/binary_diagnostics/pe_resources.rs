@@ -7,8 +7,7 @@ use std::path::Path;
 use rea_domain::cancellation::CancellationSignal;
 use rea_domain::error::{AnalysisError, InputIssue, InputIssueReason};
 use rea_domain::evidence::{
-    BinaryArchitecture, Evidence, EvidenceLocation, EvidenceObservation, EvidenceSubjectTarget,
-    SubjectFormat,
+    Evidence, EvidenceLocation, EvidenceObservation, EvidenceSubjectTarget, SubjectFormat,
 };
 use rea_domain::native::pe_resources::{
     InspectPeResourcesInput, PeResourceDirectoryLocation, PeResourceIdentity, PeResourceRange,
@@ -18,6 +17,7 @@ use rea_domain::providers::ProviderIdentity;
 use rea_native::pe::PeResourcesProvider;
 use serde_json::Value;
 
+use super::pe_subject::pe_subject_architecture;
 use crate::evidence::complete_provider_evidence;
 
 /// Public operation name.
@@ -117,16 +117,6 @@ fn evidence(
     };
     Evidence::create(Some(&target), &provider.to_evidence_provider(), observation)
         .map_err(|error| AnalysisError::evidence_integrity(error.to_string()))
-}
-
-fn pe_subject_architecture(machine: u32, format: &str) -> Option<BinaryArchitecture> {
-    let architecture = BinaryArchitecture::from_pe_machine(u16::try_from(machine).ok()?)?;
-    let expected_bits = match architecture {
-        BinaryArchitecture::X86 | BinaryArchitecture::Arm => "pe32",
-        BinaryArchitecture::X86_64 | BinaryArchitecture::Arm64 => "pe32-plus",
-        _ => return None,
-    };
-    (format == expected_bits).then_some(architecture)
 }
 
 /// Validate cross-field invariants before provider output becomes public Evidence.

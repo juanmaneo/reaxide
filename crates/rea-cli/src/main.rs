@@ -18,6 +18,7 @@ mod inspect_erlang_beam;
 mod inspect_go_binary;
 mod inspect_kernel_module;
 mod inspect_native_exports;
+mod inspect_pe_certificates;
 mod inspect_pe_imports;
 mod inspect_pe_load_config;
 mod inspect_pe_resources;
@@ -61,6 +62,9 @@ fn main() -> ExitCode {
             inspect_pe_load_config::run(&arguments, controls)
         }
         Command::InspectPeResources(arguments) => inspect_pe_resources::run(&arguments, controls),
+        Command::InspectPeCertificates(arguments) => {
+            inspect_pe_certificates::run(&arguments, controls)
+        }
         Command::InspectBinaryHardening(arguments) => {
             inspect_binary_hardening::run(&arguments, controls)
         }

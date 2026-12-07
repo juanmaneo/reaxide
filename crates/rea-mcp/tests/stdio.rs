@@ -214,6 +214,7 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
             "inspect_pe_imports",
             "inspect_pe_load_config",
             "inspect_pe_resources",
+            "inspect_pe_certificates",
             "inspect_native_exports",
             "inspect_electron_fuses",
             "inspect_go_binary",
@@ -264,35 +265,44 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
         2
     );
     assert_eq!(tools[8]["title"], "Inspect Pe Resources");
-    assert_eq!(tools[9]["title"], "Inspect Native Exports");
+    assert_eq!(tools[9]["title"], "Inspect Pe Certificates");
     assert_eq!(
-        tools[9]["inputSchema"]["properties"]["max_file_bytes"]["minimum"],
+        tools[9]["inputSchema"]["properties"]["max_entries"]["maximum"],
         64
     );
     assert_eq!(
-        tools[9]["inputSchema"]["properties"]["max_file_bytes"]["maximum"],
+        tools[9]["inputSchema"]["properties"]["max_entries"]["default"],
+        8
+    );
+    assert_eq!(tools[10]["title"], "Inspect Native Exports");
+    assert_eq!(
+        tools[10]["inputSchema"]["properties"]["max_file_bytes"]["minimum"],
+        64
+    );
+    assert_eq!(
+        tools[10]["inputSchema"]["properties"]["max_file_bytes"]["maximum"],
         536_870_912
     );
     assert_eq!(
-        tools[9]["inputSchema"]["properties"]["max_file_bytes"]["default"],
+        tools[10]["inputSchema"]["properties"]["max_file_bytes"]["default"],
         268_435_456
     );
     assert_eq!(
-        tools[9]["inputSchema"]["properties"]
+        tools[10]["inputSchema"]["properties"]
             .as_object()
             .expect("schema properties should be an object")
             .len(),
         2
     );
-    assert_eq!(tools[10]["title"], "Inspect Electron Fuses");
-    assert_eq!(tools[11]["title"], "Inspect Go Binary");
-    assert_eq!(tools[12]["title"], "Inspect Rust Binary");
+    assert_eq!(tools[11]["title"], "Inspect Electron Fuses");
+    assert_eq!(tools[12]["title"], "Inspect Go Binary");
+    assert_eq!(tools[13]["title"], "Inspect Rust Binary");
     assert_eq!(
-        tools[12]["inputSchema"]["properties"]["architecture"]["enum"],
+        tools[13]["inputSchema"]["properties"]["architecture"]["enum"],
         json!(["x86", "x86_64", "arm", "arm64"])
     );
-    assert!(tools[12]["inputSchema"]["properties"]["detail"].is_null());
-    assert!(tools[12]["inputSchema"]["properties"]["view"].is_null());
+    assert!(tools[13]["inputSchema"]["properties"]["detail"].is_null());
+    assert!(tools[13]["inputSchema"]["properties"]["view"].is_null());
     assert_eq!(
         tools[1]["inputSchema"]["properties"]["max_threads"]["default"],
         256
@@ -409,11 +419,11 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
         })
     );
     assert_eq!(
-        tools[11]["inputSchema"]["properties"]["architecture"]["enum"],
+        tools[12]["inputSchema"]["properties"]["architecture"]["enum"],
         json!(["x86", "x86_64", "arm", "arm64"])
     );
     assert!(
-        tools[11]["inputSchema"]["properties"]
+        tools[12]["inputSchema"]["properties"]
             .get("max_file_bytes")
             .is_none()
     );
@@ -632,6 +642,20 @@ fn tools_call_routes_the_kernel_module_tool_to_its_own_workflow() {
     assert_eq!(result_of(&response)["isError"], true);
     assert_eq!(error["code"], "invalid_request");
     assert_eq!(error["details"]["operation"], "inspect_kernel_module");
+}
+
+#[test]
+fn tools_call_routes_the_pe_certificates_tool_to_its_own_workflow() {
+    let response = exchange_one(call(
+        22,
+        "inspect_pe_certificates",
+        json!({"path": "image.exe"}),
+    ));
+
+    let error = &result_of(&response)["structuredContent"]["error"];
+    assert_eq!(result_of(&response)["isError"], true);
+    assert_eq!(error["code"], "invalid_request");
+    assert_eq!(error["details"]["operation"], "inspect_pe_certificates");
 }
 
 #[test]

@@ -42,6 +42,8 @@ pub enum Command {
     InspectPeLoadConfig(InspectPeLoadConfigArguments),
     /// Inspect PE resource identities, payload ranges, hashes and icon-group relationships
     InspectPeResources(InspectPeResourcesArguments),
+    /// Inspect PE Authenticode certificate table identities without verifying signatures
+    InspectPeCertificates(InspectPeCertificatesArguments),
     /// Inspect ELF hardening properties without executing the image
     InspectBinaryHardening(InspectBinaryHardeningArguments),
     /// Inspect file-wide and block byte entropy without executing the file
@@ -165,6 +167,20 @@ pub struct InspectPeLoadConfigArguments {
     /// Maximum non-null TLS callbacks to examine (default 64)
     #[arg(long)]
     pub max_callbacks: Option<String>,
+}
+
+/// Arguments of `inspect-pe-certificates`.
+#[derive(Debug, Args)]
+pub struct InspectPeCertificatesArguments {
+    /// Local PE32/PE32+ image
+    pub path: String,
+    /// Maximum stable artifact bytes to read (default 64 MiB)
+    #[arg(long)]
+    pub max_file_bytes: Option<String>,
+    /// Maximum certificate table entries to examine; exceeding the budget
+    /// fails without partial success (default 8)
+    #[arg(long)]
+    pub max_entries: Option<String>,
 }
 
 /// Arguments of `inspect-pe-resources`.
