@@ -2,15 +2,13 @@
 
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-#[path = "../../rea-native/tests/apple_ips/fixture.rs"]
-mod fixture;
-
 use std::fs;
 
 use rea_application::binary_diagnostics::apple_ips::AppleIpsService;
 use rea_domain::cancellation::CancellationSignal;
 use rea_domain::error::{AnalysisErrorKind, CallerLifetime};
 use rea_native::apple_ips::AppleIpsProvider;
+use rea_test_fixtures::apple_ips as fixture;
 use serde_json::{Value, json};
 
 #[test]

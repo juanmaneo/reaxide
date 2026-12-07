@@ -15,9 +15,7 @@ rea-native.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-# Shared ELF note fixture builders (`rea-native/tests/elf_notes/fixture.rs`).
-flate2.workspace = true
-ruzstd.workspace = true
+rea-test-fixtures.workspace = true
 tempfile.workspace = true
 
 [lints]

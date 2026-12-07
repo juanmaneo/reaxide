@@ -5,20 +5,16 @@
 //! yet. Fixtures are shared with the parser tests in `rea-native`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![allow(dead_code)]
-
-#[path = "../../rea-native/tests/erlang_beam/fixture.rs"]
-mod fixture;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use fixture::{
-    OTP29_FIXTURE, append_chunks, be32, chunks_fixture, erlang_beam_fixture, legacy_atoms_fixture,
-};
 use rea_domain::digest::Sha256Digest;
 use rea_domain::evidence::Evidence;
+use rea_test_fixtures::erlang_beam::{
+    OTP29_FIXTURE, append_chunks, be32, chunks_fixture, erlang_beam_fixture, legacy_atoms_fixture,
+};
 use serde_json::{Value, json};
 
 fn rea(arguments: &[&str], cwd: Option<&Path>) -> Output {

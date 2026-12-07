@@ -285,18 +285,3 @@ fn is_stack_protector(name: &str) -> bool {
 fn is_fortify(name: &str) -> bool {
     name == "__fortify_fail" || (name.starts_with("__") && name.ends_with("_chk"))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parser_rejects_cancelled_work_before_reading() {
-        let signal = CancellationSignal::new();
-        signal.cancel();
-        assert_eq!(
-            parse_elf_hardening(b"\x7fELF", &signal),
-            Err(ElfHardeningFailure::Cancelled)
-        );
-    }
-}

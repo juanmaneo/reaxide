@@ -5,24 +5,16 @@
 //! `rea-native`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![allow(dead_code)]
-
-#[path = "../../rea-native/tests/apple_ips/fixture.rs"]
-mod apple_ips_fixture;
-#[path = "../../rea-native/tests/erlang_beam/fixture.rs"]
-mod beam_fixture;
-#[path = "../../rea-native/tests/elf_notes/fixture.rs"]
-mod fixture;
-#[path = "../../rea-native/tests/pe_load_config/fixture.rs"]
-mod pe_load_config_fixture;
-#[path = "../../rea-native/tests/pe_resources/fixture.rs"]
-mod pe_resources_fixture;
 
 use std::io::Cursor;
 
-use fixture::{DEFAULT_BUILD_ID, ImageOptions, Ownership, elf_note_fixture};
 use rea_domain::evidence::Evidence;
 use rea_mcp::serve;
+use rea_test_fixtures::elf_notes::{DEFAULT_BUILD_ID, ImageOptions, Ownership, elf_note_fixture};
+use rea_test_fixtures::{
+    apple_ips as apple_ips_fixture, erlang_beam as beam_fixture,
+    pe_load_config as pe_load_config_fixture, pe_resources as pe_resources_fixture,
+};
 use serde_json::{Value, json};
 
 /// Serve `requests` as newline-delimited messages and parse every response.

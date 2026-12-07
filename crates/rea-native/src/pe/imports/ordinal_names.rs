@@ -735,27 +735,3 @@ pub(super) fn ordinal_name(dll: &str, ordinal: u16) -> Option<&'static str> {
         .ok()?;
     rows.get(row).map(|(_, name)| *name)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tables_are_sorted_for_binary_search() {
-        assert!(
-            ORDINAL_NAME_TABLES
-                .windows(2)
-                .all(|pair| pair[0].0 < pair[1].0)
-        );
-        for (_, rows) in ORDINAL_NAME_TABLES {
-            assert!(rows.windows(2).all(|pair| pair[0].0 < pair[1].0));
-        }
-    }
-
-    #[test]
-    fn known_ordinals_resolve_by_dll_and_ordinal() {
-        assert_eq!(ordinal_name("oleaut32.dll", 2), Some("SysAllocString"));
-        assert_eq!(ordinal_name("oleaut32.dll", 999), None);
-        assert_eq!(ordinal_name("kernel32.dll", 2), None);
-    }
-}

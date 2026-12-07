@@ -1,0 +1,27 @@
+[package]
+name = "rea-test-fixtures"
+description = "Test-only byte-level fixture builders shared by integration tests."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+rea-domain.workspace = true
+flate2.workspace = true
+ruzstd.workspace = true
+
+# Not `workspace = true`: this crate is test-only, so a malformed fixture must
+# abort the test that asked for it. Panicking on bad fixture input is the
+# contract of these builders, which is why the panic-family lints are allowed
+# here while the remaining workspace lints keep their strength.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "allow"
+expect_used = "allow"
+panic = "allow"

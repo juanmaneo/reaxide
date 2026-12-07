@@ -20,6 +20,7 @@ flate2.workspace = true
 ruzstd.workspace = true
 
 [dev-dependencies]
+rea-test-fixtures.workspace = true
 tempfile.workspace = true
 
 [lints]

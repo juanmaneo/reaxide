@@ -3,14 +3,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod fixture;
-
 use std::time::{Duration, Instant};
 
-use fixture::{
-    Bits, DEFAULT_PKCS7, KernelModuleOptions, Part, compressed_kernel_module_container,
-    kernel_module_fixture, module_signature_trailer, modversion_entry,
-};
 use rea_domain::digest::Sha256Digest;
 use rea_domain::native::elf::{
     ElfByteOrder, ElfFormat, ElfObjectTypeName, HexBytes, InspectedArtifact,
@@ -24,6 +18,10 @@ use rea_domain::native::kernel_module::{
     ThisModuleStatus, UndecodedLayout, VersionEntryReason, VersionSectionReason,
 };
 use rea_native::elf::{KernelModuleFailure, parse_kernel_module};
+use rea_test_fixtures::kernel_module::{
+    Bits, DEFAULT_PKCS7, KernelModuleOptions, Part, compressed_kernel_module_container,
+    kernel_module_fixture, module_signature_trailer, modversion_entry,
+};
 
 const PATH: &str = "/artifacts/demo.ko";
 

@@ -348,13 +348,12 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 name = "rea-application"
 version = "0.0.0"
 dependencies = [
- "flate2",
  "rea-config",
  "rea-domain",
  "rea-filesystem",
  "rea-native",
  "rea-process",
- "ruzstd",
+ "rea-test-fixtures",
  "serde",
  "serde_json",
  "tempfile",
@@ -365,14 +364,13 @@ name = "rea-cli"
 version = "0.0.0"
 dependencies = [
  "clap",
- "flate2",
  "rea-application",
  "rea-config",
  "rea-domain",
  "rea-filesystem",
  "rea-mcp",
  "rea-native",
- "ruzstd",
+ "rea-test-fixtures",
  "serde_json",
  "signal-hook",
  "tempfile",
@@ -384,6 +382,7 @@ version = "0.0.0"
 dependencies = [
  "regex",
  "serde_json",
+ "tempfile",
  "thiserror",
 ]
 
@@ -413,11 +412,10 @@ dependencies = [
 name = "rea-mcp"
 version = "0.0.0"
 dependencies = [
- "flate2",
  "rea-application",
  "rea-domain",
  "rea-native",
- "ruzstd",
+ "rea-test-fixtures",
  "serde_json",
  "tempfile",
 ]
@@ -430,6 +428,7 @@ dependencies = [
  "md-5",
  "rea-domain",
  "rea-filesystem",
+ "rea-test-fixtures",
  "ruzstd",
  "serde",
  "serde_json",
@@ -444,6 +443,15 @@ version = "0.0.0"
 dependencies = [
  "rea-domain",
  "rustix",
+]
+
+[[package]]
+name = "rea-test-fixtures"
+version = "0.0.0"
+dependencies = [
+ "flate2",
+ "rea-domain",
+ "ruzstd",
 ]
 
 [[package]]
@@ -677,6 +685,9 @@ dependencies = [
 [[package]]
 name = "xtask"
 version = "0.0.0"
+dependencies = [
+ "tempfile",
+]
 
 [[package]]
 name = "zmij"

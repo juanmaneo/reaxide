@@ -4,16 +4,12 @@
 //! shared with the parser tests in `rea-native`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![allow(dead_code)]
-
-#[path = "../../rea-native/tests/elf_notes/fixture.rs"]
-mod fixture;
 
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use fixture::{
+use rea_test_fixtures::elf_notes::{
     Bits, ImageOptions, NameDamage, Ownership, compressed_elf_note_fixture,
     compressed_elf_note_section_fixture, elf_extended_section_count_fixture, elf_note_fixture,
     elf_note_with_unreadable_section_name_fixture, put16,

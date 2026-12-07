@@ -2,21 +2,34 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "pe_load_config/fixture.rs"]
-mod fixture;
-
 use rea_domain::cancellation::CancellationSignal;
 use rea_domain::digest::Sha256Digest;
 use rea_domain::native::elf::InspectedArtifact;
 use rea_domain::native::pe_load_config::InspectPeLoadConfigInput;
 use rea_native::pe::{PeLoadConfigFailure, parse_pe_load_config};
+use rea_test_fixtures::pe_load_config as fixture;
 use serde_json::{Value, json};
 
+/// Parse one fixture with the same stable artifact identity used by parity tests.
 fn parse_with(
     bytes: &[u8],
-    callbacks: u64,
+    max_callbacks: u64,
 ) -> Result<rea_domain::native::pe_load_config::PeLoadConfig, PeLoadConfigFailure> {
-    fixture::parse(bytes, callbacks)
+    let input = InspectPeLoadConfigInput {
+        path: "/sample.exe".to_owned(),
+        max_file_bytes: 1_000_000,
+        max_callbacks,
+    };
+    parse_pe_load_config(
+        bytes,
+        InspectedArtifact {
+            path: input.path.clone(),
+            sha256: Sha256Digest::of(bytes),
+            bytes: u32::try_from(bytes.len()).expect("fixture length fits u32"),
+        },
+        &input,
+        &CancellationSignal::new(),
+    )
 }
 
 #[test]

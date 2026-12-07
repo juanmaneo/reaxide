@@ -2,13 +2,11 @@
 
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-#[path = "../../rea-native/tests/apple_ips/fixture.rs"]
-mod fixture;
-
 use std::fs;
 use std::process::{Command, Output};
 
 use rea_domain::evidence::Evidence;
+use rea_test_fixtures::apple_ips as fixture;
 use serde_json::Value;
 
 fn rea(arguments: &[&str]) -> Output {

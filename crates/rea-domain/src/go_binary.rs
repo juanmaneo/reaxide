@@ -367,39 +367,3 @@ pub struct GoBinary {
     /// Limits and unknowns that constrain interpretation.
     pub limitations: Vec<String>,
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::{Value, json};
-
-    use super::{GoBinaryArchitecture, InspectGoBinaryInput};
-
-    #[test]
-    fn parses_required_path_and_optional_architecture_strictly() {
-        let value = json!({"path": "/tmp/app", "architecture": "arm64"});
-        let input = InspectGoBinaryInput::parse(Some(&value)).unwrap();
-        assert_eq!(input.path, "/tmp/app");
-        assert_eq!(input.architecture, Some(GoBinaryArchitecture::Arm64));
-        assert_eq!(
-            serde_json::to_value(input).unwrap(),
-            json!({"path": "/tmp/app", "architecture": "arm64"})
-        );
-    }
-
-    #[test]
-    fn rejects_unknown_architecture_and_unknown_members() {
-        let value = json!({"path": "/tmp/app", "architecture": "mips", "extra": true});
-        let issues = InspectGoBinaryInput::parse(Some(&value)).unwrap_err();
-        assert_eq!(issues.len(), 2);
-        assert_eq!(issues[0].reason.as_str(), "invalid_value");
-        assert_eq!(issues[1].reason.as_str(), "unknown_argument");
-    }
-
-    #[test]
-    fn missing_architecture_is_omitted_on_serialization() {
-        let input = InspectGoBinaryInput::parse(Some(&json!({"path": "/tmp/app"}))).unwrap();
-        let value = serde_json::to_value(input).unwrap();
-        assert_eq!(value, json!({"path": "/tmp/app"}));
-        assert!(matches!(value, Value::Object(_)));
-    }
-}

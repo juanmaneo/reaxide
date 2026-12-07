@@ -122,6 +122,10 @@ cargo xtask doc        # build docs with -D warnings
 cargo xtask ci         # the full gate
 ```
 
+Shared binary fixtures live in the workspace's `tests/fixtures` crate and are
+used only as development dependencies; production crates do not depend on test
+fixture builders.
+
 Crate dependencies flow inward: domain semantics and contracts, provider
 adapters, shared application workflows, then the CLI and MCP adapters. See
 [docs/architecture.mermaid](docs/architecture.mermaid) for the current

@@ -527,6 +527,9 @@ fn decode_directory_string(
             let (quads, _) = content.as_chunks::<4>();
             for octets in quads {
                 let code_point = u32::from_be_bytes(*octets);
+                if (0xd800..=0xdfff).contains(&code_point) {
+                    return Err(malformed("UniversalString holds a surrogate code point."));
+                }
                 let character = char::from_u32(code_point)
                     .ok_or_else(|| malformed("UniversalString holds an invalid code point."))?;
                 decoded.push(character);

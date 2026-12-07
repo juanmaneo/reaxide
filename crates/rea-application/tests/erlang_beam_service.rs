@@ -5,16 +5,11 @@
 //! Fixtures are shared with the parser tests in `rea-native`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![allow(dead_code)]
-
-#[path = "../../rea-native/tests/erlang_beam/fixture.rs"]
-mod fixture;
 
 use std::cell::Cell;
 use std::fs;
 use std::path::Path;
 
-use fixture::erlang_beam_fixture;
 use rea_application::erlang::beam::{BeamPort, BeamService};
 use rea_domain::cancellation::CancellationSignal;
 use rea_domain::erlang::beam::{ErlangBeam, InspectErlangBeamInput};
@@ -22,6 +17,7 @@ use rea_domain::error::{AnalysisError, AnalysisErrorKind, CallerLifetime};
 use rea_domain::evidence::Evidence;
 use rea_domain::providers::ProviderIdentity;
 use rea_native::erlang::BeamProvider;
+use rea_test_fixtures::erlang_beam::erlang_beam_fixture;
 use serde_json::{Value, json};
 
 /// Returns `report` for any admitted input and counts the calls.

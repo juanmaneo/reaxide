@@ -4,16 +4,6 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod fixture;
-
-use fixture::{
-    Bits, CoreMapping, DEFAULT_BUILD_ID, ImageOptions, NameDamage, Ownership, PrpsinfoOptions,
-    compressed_elf_note_fixture, compressed_elf_note_section_fixture, core_auxv_note,
-    core_file_note, core_prpsinfo_note, core_siginfo_note, elf_extended_section_count_fixture,
-    elf_note, elf_note_fixture, elf_note_table_past_end, elf_note_with,
-    elf_note_with_unreadable_section_name_fixture, get16, get64le, gnu_abi_tag_note,
-    gnu_build_id_note, gnu_property_note, hex, latin1, put16, put32, put64,
-};
 use rea_domain::digest::Sha256Digest;
 use rea_domain::native::elf::{
     ElfByteOrder, ElfFileRange, ElfFormat, ElfObjectTypeName, HexBytes, InspectedArtifact,
@@ -25,6 +15,14 @@ use rea_domain::native::elf_notes::{
 };
 use rea_native::elf::{
     BinaryFormatFailureKind, ElfNotesFailure, ElfNotesLimitBoundary, parse_elf_notes,
+};
+use rea_test_fixtures::elf_notes::{
+    Bits, CoreMapping, DEFAULT_BUILD_ID, ImageOptions, NameDamage, Ownership, PrpsinfoOptions,
+    compressed_elf_note_fixture, compressed_elf_note_section_fixture, core_auxv_note,
+    core_file_note, core_prpsinfo_note, core_siginfo_note, elf_extended_section_count_fixture,
+    elf_note, elf_note_fixture, elf_note_table_past_end, elf_note_with,
+    elf_note_with_unreadable_section_name_fixture, get16, get64le, gnu_abi_tag_note,
+    gnu_build_id_note, gnu_property_note, hex, latin1, put16, put32, put64,
 };
 use serde_json::Value;
 
@@ -1147,7 +1145,6 @@ fn decodes_linux_core_notes_for_32_bit_big_endian() {
             gid: 500,
             fname: "proc32",
             psargs: "proc32 arg",
-            ..PrpsinfoOptions::default()
         }),
         core_file_note(
             &[CoreMapping {

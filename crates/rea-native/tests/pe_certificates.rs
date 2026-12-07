@@ -2,23 +2,20 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "pe_certificates/fixture.rs"]
-mod fixture;
-
 use std::fs;
 
 use rea_domain::cancellation::CancellationSignal;
 use rea_domain::digest::Sha256Digest;
 use rea_domain::error::{AnalysisError, AnalysisErrorKind, ResourceConstraintError, ResourceKind};
 use rea_domain::native::pe_certificates::{
-    InspectPeCertificatesInput, PeCertificateCoverageStatus, PeCertificateEntry,
-    PeCertificatePkcs7, PeCertificateRange, PeCertificateType, PeCertificates,
+    InspectPeCertificatesInput, MAX_INSPECT_PE_CERTIFICATE_FILE_BYTES, PeCertificateCoverageStatus,
+    PeCertificateEntry, PeCertificatePkcs7, PeCertificateRange, PeCertificateType, PeCertificates,
     PeEmbeddedCertificate,
 };
 use rea_native::pe::PeCertificatesProvider;
 use tempfile::TempDir;
 
-use fixture::{
+use rea_test_fixtures::pe_certificates::{
     Certificate, Security, Signer, content_info, extension, indefinite_content_info,
     indefinite_sequence, pad_to_alignment, pe_image, sequence, subject_key_identifier_signer,
     win_certificate,
@@ -450,10 +447,7 @@ fn rejects_non_calendar_not_before_time() {
 #[test]
 fn rejects_signer_version_other_than_one_for_issuer_and_serial() {
     let certificate = Certificate::named(b"name").encode();
-    let signer = Signer {
-        version: 3,
-        ..Signer::standard()
-    };
+    let signer = Signer::standard().with_version(3);
     expect_malformed(
         &pkcs7_image(&content_info(&certificate, &signer)),
         "SignerInfo version must be 1",
@@ -675,6 +669,14 @@ fn rejects_universal_string_code_point_beyond_unicode() {
 }
 
 #[test]
+fn rejects_universal_string_surrogate_code_point() {
+    expect_malformed(
+        &standard_image(&certificate_with_string(0x1c, &[0, 0, 0xd8, 0])),
+        "UniversalString holds a surrogate code point.",
+    );
+}
+
+#[test]
 fn names_known_oids_and_leaves_unknown_algorithms_unnamed() {
     let report = inspect(&standard_image(&Certificate::named(b"name").encode()))
         .expect("a certificate with a known name attribute should be inspected");
@@ -840,6 +842,46 @@ fn preserves_cancellation_as_a_typed_analysis_error() {
     assert!(
         matches!(error.kind(), AnalysisErrorKind::Cancelled(_)),
         "a pre-cancelled inspection should be reported as cancelled"
+    );
+}
+
+#[test]
+fn reports_the_fixed_file_size_ceiling_for_an_oversized_sparse_file() {
+    let directory = TempDir::new().expect("temporary directory");
+    let path = directory.path().join("oversized.exe");
+    fs::File::create(&path)
+        .expect("create sparse oversized fixture")
+        .set_len(MAX_INSPECT_PE_CERTIFICATE_FILE_BYTES + 1)
+        .expect("set sparse fixture length");
+    let mut input = InspectPeCertificatesInput::new(path.to_string_lossy().into_owned());
+    input.max_file_bytes = u64::MAX;
+
+    let error = PeCertificatesProvider
+        .inspect(&input, &CancellationSignal::new())
+        .expect_err("an artifact above the fixed ceiling should be rejected");
+    let constraint = resource_constraint(&error);
+
+    assert!(
+        matches!(constraint.resource, ResourceKind::FileSize),
+        "the fixed input ceiling should be a file-size constraint"
+    );
+    assert_eq!(
+        reported_limit(constraint, "max_file_bytes"),
+        Some(MAX_INSPECT_PE_CERTIFICATE_FILE_BYTES),
+        "the fixed input ceiling should be reported"
+    );
+    let remediation = constraint
+        .recovery
+        .remediation_action()
+        .expect("a fixed file-size ceiling should carry remediation");
+    assert!(
+        remediation.contains("input ceiling this operation accepts"),
+        "the refusal should explain that the limit is fixed"
+    );
+    assert_eq!(
+        constraint.recovery.retryable(),
+        Some(false),
+        "a fixed file-size ceiling refusal should not be retryable"
     );
 }
 

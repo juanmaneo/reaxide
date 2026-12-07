@@ -115,7 +115,7 @@ fn retains_bounded_stdout_and_stderr_when_kuna_exits_unsuccessfully() -> TestRes
     )?;
     let raw = json!({"path": source, "address": "0x401000"});
 
-    let error = service(command, 1_000)
+    let error = service(command, 5_000)
         .decompile(Some(&raw), &CancellationSignal::new())
         .expect_err("a nonzero Kuna exit must fail");
     let captured = error

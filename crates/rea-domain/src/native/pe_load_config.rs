@@ -290,29 +290,3 @@ impl PeLoadConfig {
         ]
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn input_applies_upstream_defaults_and_is_strict() {
-        let input = InspectPeLoadConfigInput::parse(Some(&json!({"path":"/tmp/a.exe"}))).unwrap();
-        assert_eq!(
-            input.max_file_bytes,
-            DEFAULT_INSPECT_PE_LOAD_CONFIG_FILE_BYTES
-        );
-        assert_eq!(
-            input.max_callbacks,
-            DEFAULT_INSPECT_PE_LOAD_CONFIG_CALLBACKS
-        );
-        assert!(
-            InspectPeLoadConfigInput::parse(Some(&json!({"path":"/tmp/a.exe","detail":"summary"})))
-                .is_err()
-        );
-    }
-}

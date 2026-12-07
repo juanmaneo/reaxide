@@ -5,15 +5,11 @@
 //! with the ELF note parser tests in `rea-native`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![allow(dead_code)]
-
-#[path = "../../rea-native/tests/elf_notes/fixture.rs"]
-mod fixture;
 
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
-use fixture::{DEFAULT_BUILD_ID, ImageOptions, Ownership, elf_note_fixture};
+use rea_test_fixtures::elf_notes::{DEFAULT_BUILD_ID, ImageOptions, Ownership, elf_note_fixture};
 use serde_json::{Value, json};
 
 /// Run `rea mcp` with `requests` on stdin, then close stdin.

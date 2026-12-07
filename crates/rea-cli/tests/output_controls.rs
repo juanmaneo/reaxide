@@ -3,20 +3,16 @@
 //!
 //! Upstream reference: `upstream:src/cli.ts` (`--timings`) and
 //! `upstream:src/cli/cliResultOutput.ts` (`--full-output`, `--token-count`).
-//! The token estimator's parity with `tokenx` is checked by the unit tests in
-//! `src/token_count.rs`.
+//! The token estimator's parity with `tokenx` is checked by
+//! `tests/token_count_parity.rs`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![allow(dead_code)]
-
-#[path = "../../rea-native/tests/elf_notes/fixture.rs"]
-mod fixture;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use fixture::{ImageOptions, Ownership, elf_note_fixture};
+use rea_test_fixtures::elf_notes::{ImageOptions, Ownership, elf_note_fixture};
 use serde_json::Value;
 
 fn rea(arguments: &[&str]) -> Output {

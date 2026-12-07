@@ -1,10 +1,11 @@
 //! Public-API parity tests for the bounded Mach-O hardening parser.
 
-#![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+#![allow(clippy::expect_used, clippy::panic)]
 
 use rea_domain::cancellation::CancellationSignal;
 use rea_domain::native::binary_hardening::{
     BinaryHardeningImageStatus, BinaryHardeningProperty, BinaryHardeningState,
+    MACHO_HARDENING_PROPERTIES,
 };
 use rea_native::macho_hardening::{MachOHardeningFailure, parse_macho_hardening};
 
@@ -27,6 +28,7 @@ struct MachOptions {
     cpu_subtype: Option<u32>,
     encryption: Option<bool>,
     duplicate_encryption: bool,
+    restrict_segment: bool,
     stack_canary: bool,
     invalid_symbol_after_canary: bool,
     invalid_segment_range: bool,
@@ -42,10 +44,14 @@ fn macho(options: MachOptions) -> Vec<u8> {
             72
         }
     ];
-    let segment_size = segment.len() as u32;
+    let segment_size = u32::try_from(segment.len()).expect("synthetic segment size fits u32");
     put_u32(&mut segment, 0, LC_SEGMENT_64);
     put_u32(&mut segment, 4, segment_size);
-    segment[8..18].copy_from_slice(b"__TEXT\0\0\0\0");
+    if options.restrict_segment {
+        segment[8..18].copy_from_slice(b"__RESTRICT");
+    } else {
+        segment[8..18].copy_from_slice(b"__TEXT\0\0\0\0");
+    }
     if options.invalid_segment_range {
         put_u64(&mut segment, 32, 1);
         put_u64(&mut segment, 40, 0xffff);
@@ -110,8 +116,16 @@ fn macho(options: MachOptions) -> Vec<u8> {
     put_u32(&mut bytes, 4, options.cpu_type.unwrap_or(CPU_TYPE_ARM64));
     put_u32(&mut bytes, 8, options.cpu_subtype.unwrap_or(0));
     put_u32(&mut bytes, 12, options.file_type.unwrap_or(MH_EXECUTE));
-    put_u32(&mut bytes, 16, commands.len() as u32);
-    put_u32(&mut bytes, 20, command_bytes as u32);
+    put_u32(
+        &mut bytes,
+        16,
+        u32::try_from(commands.len()).expect("synthetic load-command count fits u32"),
+    );
+    put_u32(
+        &mut bytes,
+        20,
+        u32::try_from(command_bytes).expect("synthetic load-command bytes fit u32"),
+    );
     put_u32(
         &mut bytes,
         24,
@@ -123,10 +137,26 @@ fn macho(options: MachOptions) -> Vec<u8> {
         if command.len() == 24 && command.get(..4) == Some(&[0; 4]) {
             put_u32(&mut command, 0, LC_SYMTAB);
             put_u32(&mut command, 4, 24);
-            put_u32(&mut command, 8, symbol_offset as u32);
-            put_u32(&mut command, 12, (symbols.len() / 16) as u32);
-            put_u32(&mut command, 16, string_offset as u32);
-            put_u32(&mut command, 20, strings.len() as u32);
+            put_u32(
+                &mut command,
+                8,
+                u32::try_from(symbol_offset).expect("synthetic symbol offset fits u32"),
+            );
+            put_u32(
+                &mut command,
+                12,
+                u32::try_from(symbols.len() / 16).expect("synthetic symbol count fits u32"),
+            );
+            put_u32(
+                &mut command,
+                16,
+                u32::try_from(string_offset).expect("synthetic string offset fits u32"),
+            );
+            put_u32(
+                &mut command,
+                20,
+                u32::try_from(strings.len()).expect("synthetic string table size fits u32"),
+            );
         }
         let end = command_at + command.len();
         bytes[command_at..end].copy_from_slice(&command);
@@ -156,14 +186,29 @@ fn fat_with_endian(slices: &[(&[u8], u32)], little_endian: bool) -> Vec<u8> {
     } else {
         &[0xca, 0xfe, 0xba, 0xbe]
     });
-    put_u32_ordered(&mut bytes, 4, slices.len() as u32, little_endian);
+    put_u32_ordered(
+        &mut bytes,
+        4,
+        u32::try_from(slices.len()).expect("synthetic slice count fits u32"),
+        little_endian,
+    );
     let mut offset = table_end;
     for (index, (slice, table_cpu_type)) in slices.iter().enumerate() {
         let entry = 8 + index * 20;
         put_u32_ordered(&mut bytes, entry, *table_cpu_type, little_endian);
         put_u32_ordered(&mut bytes, entry + 4, 0, little_endian);
-        put_u32_ordered(&mut bytes, entry + 8, offset as u32, little_endian);
-        put_u32_ordered(&mut bytes, entry + 12, slice.len() as u32, little_endian);
+        put_u32_ordered(
+            &mut bytes,
+            entry + 8,
+            u32::try_from(offset).expect("synthetic slice offset fits u32"),
+            little_endian,
+        );
+        put_u32_ordered(
+            &mut bytes,
+            entry + 12,
+            u32::try_from(slice.len()).expect("synthetic slice size fits u32"),
+            little_endian,
+        );
         put_u32_ordered(&mut bytes, entry + 16, 0, little_endian);
         bytes[offset..offset + slice.len()].copy_from_slice(slice);
         offset += slice.len();
@@ -181,16 +226,30 @@ fn fat_with_hidden_arm64(declared: &[u8], hidden: &[u8], hidden_size: Option<u32
     put_u32_be(&mut bytes, 4, 1);
     put_u32_be(&mut bytes, 8, 12);
     put_u32_be(&mut bytes, 12, 0);
-    put_u32_be(&mut bytes, 16, DECLARED_OFFSET as u32);
-    put_u32_be(&mut bytes, 20, declared.len() as u32);
+    put_u32_be(
+        &mut bytes,
+        16,
+        u32::try_from(DECLARED_OFFSET).expect("synthetic declared-slice offset fits u32"),
+    );
+    put_u32_be(
+        &mut bytes,
+        20,
+        u32::try_from(declared.len()).expect("synthetic declared-slice size fits u32"),
+    );
     put_u32_be(&mut bytes, 24, 0);
     put_u32_be(&mut bytes, TABLE_END, CPU_TYPE_ARM64);
     put_u32_be(&mut bytes, TABLE_END + 4, 0);
-    put_u32_be(&mut bytes, TABLE_END + 8, HIDDEN_OFFSET as u32);
+    put_u32_be(
+        &mut bytes,
+        TABLE_END + 8,
+        u32::try_from(HIDDEN_OFFSET).expect("synthetic hidden-slice offset fits u32"),
+    );
     put_u32_be(
         &mut bytes,
         TABLE_END + 12,
-        hidden_size.unwrap_or(hidden.len() as u32),
+        hidden_size.unwrap_or_else(|| {
+            u32::try_from(hidden.len()).expect("synthetic hidden-slice size fits u32")
+        }),
     );
     put_u32_be(&mut bytes, TABLE_END + 16, 0);
     bytes[DECLARED_OFFSET..DECLARED_OFFSET + declared.len()].copy_from_slice(declared);
@@ -232,9 +291,77 @@ fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
 }
 
 #[test]
+fn thin_macho_rows_keep_public_order_and_restrict_segment_evidence() {
+    let bytes = macho(MachOptions {
+        restrict_segment: true,
+        ..MachOptions::default()
+    });
+    let images = parse_macho_hardening(&bytes, &CancellationSignal::new())
+        .expect("thin Mach-O fixture with __RESTRICT segment parses");
+    let image = &images[0];
+    assert_eq!(
+        image.status,
+        BinaryHardeningImageStatus::Parsed,
+        "a valid thin Mach-O produces a parsed image",
+    );
+    assert_eq!(
+        image
+            .rows
+            .iter()
+            .map(|row| row.property)
+            .collect::<Vec<_>>(),
+        MACHO_HARDENING_PROPERTIES,
+        "hardening rows follow the public Mach-O property order",
+    );
+    assert_eq!(
+        state(image, BinaryHardeningProperty::Pie),
+        BinaryHardeningState::Enabled,
+        "MH_PIE marks an executable as position-independent",
+    );
+    assert_eq!(
+        state(image, BinaryHardeningProperty::NoHeapExecution),
+        BinaryHardeningState::Enabled,
+        "MH_NO_HEAP_EXECUTION enables the no-heap-execution row",
+    );
+    assert_eq!(
+        state(image, BinaryHardeningProperty::RestrictSegment),
+        BinaryHardeningState::Enabled,
+        "a segment named __RESTRICT enables the restrict-segment row",
+    );
+    let hardened_runtime = image
+        .rows
+        .iter()
+        .find(|row| row.property == BinaryHardeningProperty::HardenedRuntime)
+        .expect("parsed Mach-O includes the hardened-runtime row");
+    assert_eq!(
+        hardened_runtime.next_probe.as_deref(),
+        Some("inspect_signature"),
+        "hardened-runtime inspection remains delegated to signature inspection",
+    );
+    assert_eq!(
+        image.slice, None,
+        "thin images do not receive fat-slice identity"
+    );
+}
+
+#[test]
+fn cancellation_is_observed_before_macho_parsing() {
+    let signal = CancellationSignal::new();
+    signal.cancel();
+    let failure = parse_macho_hardening(&macho(MachOptions::default()), &signal)
+        .expect_err("pre-cancelled Mach-O hardening inspection stops before parsing");
+    assert_eq!(
+        failure,
+        MachOHardeningFailure::Cancelled,
+        "pre-cancelled parsing returns the typed cancellation failure",
+    );
+}
+
+#[test]
 fn pie_depends_on_macho_file_type() {
     let signal = CancellationSignal::new();
-    let executable = parse_macho_hardening(&macho(MachOptions::default()), &signal).unwrap();
+    let executable = parse_macho_hardening(&macho(MachOptions::default()), &signal)
+        .expect("default thin Mach-O fixture parses");
     assert_eq!(
         state(&executable[0], BinaryHardeningProperty::Pie),
         BinaryHardeningState::Enabled
@@ -247,7 +374,7 @@ fn pie_depends_on_macho_file_type() {
         }),
         &signal,
     )
-    .unwrap();
+    .expect("thin Mach-O fixture without MH_PIE parses");
     assert_eq!(
         state(&no_pie[0], BinaryHardeningProperty::Pie),
         BinaryHardeningState::Disabled
@@ -261,7 +388,7 @@ fn pie_depends_on_macho_file_type() {
             }),
             &signal,
         )
-        .unwrap();
+        .expect("supported thin Mach-O file-type fixture parses");
         assert_eq!(
             state(&image[0], BinaryHardeningProperty::Pie),
             BinaryHardeningState::NotApplicable
@@ -284,7 +411,7 @@ fn encryption_commands_report_cryptid_and_duplicates_as_unknown() {
             }),
             &signal,
         )
-        .unwrap();
+        .expect("Mach-O encryption fixture parses");
         assert_eq!(
             state(&image[0], BinaryHardeningProperty::Encrypted),
             expected
@@ -299,22 +426,24 @@ fn encryption_commands_report_cryptid_and_duplicates_as_unknown() {
         }),
         &signal,
     )
-    .unwrap();
+    .expect("duplicate-encryption Mach-O fixture produces a parsed image");
     assert_eq!(duplicate[0].status, BinaryHardeningImageStatus::Parsed);
     assert_eq!(
         state(&duplicate[0], BinaryHardeningProperty::Encrypted),
         BinaryHardeningState::Unknown
     );
+    let encrypted_row = duplicate[0]
+        .rows
+        .iter()
+        .find(|row| row.property == BinaryHardeningProperty::Encrypted)
+        .expect("parsed duplicate-encryption image includes its encrypted row");
     assert!(
-        duplicate[0]
-            .rows
-            .iter()
-            .find(|row| row.property == BinaryHardeningProperty::Encrypted)
-            .unwrap()
+        encrypted_row
             .note
             .as_deref()
-            .unwrap()
-            .contains("2 encryption load commands")
+            .expect("duplicate encryption records include an explanatory note")
+            .contains("2 encryption load commands"),
+        "duplicate encryption note reports the command count",
     );
 }
 
@@ -348,10 +477,23 @@ fn fat_slices_isolate_big_endian_identity_and_malformed_siblings() {
         (&malformed, CPU_TYPE_ARM64),
     ]);
 
-    let images = parse_macho_hardening(&bytes, &CancellationSignal::new()).unwrap();
-    assert_eq!(images.len(), 4);
+    let images = parse_macho_hardening(&bytes, &CancellationSignal::new())
+        .expect("fat Mach-O fixture returns one report per declared slice");
+    assert_eq!(
+        images.len(),
+        4,
+        "all four fat architecture entries are retained"
+    );
     assert_eq!(images[0].status, BinaryHardeningImageStatus::Parsed);
-    assert_eq!(images[0].slice.as_ref().unwrap().index, 0);
+    assert_eq!(
+        images[0]
+            .slice
+            .as_ref()
+            .expect("parsed fat slice retains its identity")
+            .index,
+        0,
+        "first parsed architecture retains table index zero",
+    );
     assert_eq!(images[1].status, BinaryHardeningImageStatus::Unknown);
     assert!(images[1].rows.is_empty());
     assert_eq!(images[1].byte_order, None);
@@ -366,8 +508,9 @@ fn fat_slices_isolate_big_endian_identity_and_malformed_siblings() {
         images[2]
             .reason
             .as_deref()
-            .unwrap()
-            .contains("CPU type/subtype disagrees")
+            .expect("identity mismatch includes a per-slice reason")
+            .contains("CPU type/subtype disagrees"),
+        "mismatched fat architecture identity is reported",
     );
     assert_eq!(images[3].status, BinaryHardeningImageStatus::Malformed);
     assert!(images[3].rows.is_empty());
@@ -405,17 +548,22 @@ fn rejects_out_of_file_segment_and_section_payload_ranges() {
 fn big_endian_fat_slices_are_unknown_with_the_slice_specific_reason() {
     let big_endian = big_endian_macho();
     let bytes = fat_with_endian(&[(&big_endian, 0)], true);
-    let images = parse_macho_hardening(&bytes, &CancellationSignal::new()).unwrap();
-    assert_eq!(images.len(), 1);
-    assert_eq!(images[0].status, BinaryHardeningImageStatus::Unknown);
+    let single_slice_images = parse_macho_hardening(&bytes, &CancellationSignal::new())
+        .expect("one big-endian fat slice returns an unknown image report");
+    assert_eq!(single_slice_images.len(), 1);
     assert_eq!(
-        images[0].reason.as_deref(),
+        single_slice_images[0].status,
+        BinaryHardeningImageStatus::Unknown
+    );
+    assert_eq!(
+        single_slice_images[0].reason.as_deref(),
         Some("big-endian Mach-O slices are not supported")
     );
 
     let all_big_endian = fat_with_endian(&[(&big_endian, 0), (&big_endian, 0)], true);
-    let images = parse_macho_hardening(&all_big_endian, &CancellationSignal::new()).unwrap();
-    assert!(images.iter().all(|image| {
+    let multiple_slice_images = parse_macho_hardening(&all_big_endian, &CancellationSignal::new())
+        .expect("multiple big-endian fat slices each return an unknown report");
+    assert!(multiple_slice_images.iter().all(|image| {
         image.status == BinaryHardeningImageStatus::Unknown
             && image.reason.as_deref() == Some("big-endian Mach-O slices are not supported")
     }));
@@ -429,21 +577,37 @@ fn reads_only_the_hidden_arm64_fat32_row_and_keeps_its_range_failure_per_image()
     });
     let hidden = macho(MachOptions::default());
     let bytes = fat_with_hidden_arm64(&declared, &hidden, None);
-    let images = parse_macho_hardening(&bytes, &CancellationSignal::new()).unwrap();
-    assert_eq!(images.len(), 2);
-    assert_eq!(images[1].status, BinaryHardeningImageStatus::Parsed);
-    let hidden_record = images[1].slice.as_ref().unwrap();
+    let parsed_images = parse_macho_hardening(&bytes, &CancellationSignal::new())
+        .expect("hidden Arm64 architecture row returns an image report");
+    assert_eq!(parsed_images.len(), 2);
+    assert_eq!(parsed_images[1].status, BinaryHardeningImageStatus::Parsed);
+    let hidden_record = parsed_images[1]
+        .slice
+        .as_ref()
+        .expect("hidden parsed architecture retains its slice identity");
     assert_eq!(hidden_record.index, 1);
     assert_eq!(hidden_record.cpu_type, CPU_TYPE_ARM64);
     assert_eq!(hidden_record.architecture, "arm64");
 
-    let bytes = fat_with_hidden_arm64(&declared, &hidden, Some(hidden.len() as u32 + 1));
-    let images = parse_macho_hardening(&bytes, &CancellationSignal::new()).unwrap();
-    assert_eq!(images.len(), 2);
-    assert_eq!(images[0].status, BinaryHardeningImageStatus::Parsed);
-    assert_eq!(images[1].status, BinaryHardeningImageStatus::Malformed);
+    let invalid_hidden_size = u32::try_from(hidden.len())
+        .expect("synthetic hidden-slice size fits u32")
+        .checked_add(1)
+        .expect("synthetic invalid hidden-slice size fits u32");
+    let invalid_range_bytes = fat_with_hidden_arm64(&declared, &hidden, Some(invalid_hidden_size));
+    let range_failure_images =
+        parse_macho_hardening(&invalid_range_bytes, &CancellationSignal::new())
+            .expect("invalid hidden architecture range remains isolated in its report");
+    assert_eq!(range_failure_images.len(), 2);
     assert_eq!(
-        images[1].reason.as_deref(),
+        range_failure_images[0].status,
+        BinaryHardeningImageStatus::Parsed
+    );
+    assert_eq!(
+        range_failure_images[1].status,
+        BinaryHardeningImageStatus::Malformed
+    );
+    assert_eq!(
+        range_failure_images[1].reason.as_deref(),
         Some("FAT architecture 1 slice range extends beyond the file")
     );
 }
@@ -457,8 +621,16 @@ fn fat64_does_not_admit_an_apple_hidden_row() {
     put_u32_be(&mut bytes, 4, 1);
     put_u32_be(&mut bytes, 8, CPU_TYPE_ARM64);
     put_u32_be(&mut bytes, 12, 0);
-    bytes[16..24].copy_from_slice(&(offset as u64).to_be_bytes());
-    bytes[24..32].copy_from_slice(&(declared.len() as u64).to_be_bytes());
+    bytes[16..24].copy_from_slice(
+        &u64::try_from(offset)
+            .expect("synthetic FAT64 slice offset fits u64")
+            .to_be_bytes(),
+    );
+    bytes[24..32].copy_from_slice(
+        &u64::try_from(declared.len())
+            .expect("synthetic FAT64 slice size fits u64")
+            .to_be_bytes(),
+    );
     put_u32_be(&mut bytes, 32, 0);
     put_u32_be(&mut bytes, 40, CPU_TYPE_ARM64);
     put_u32_be(&mut bytes, 44, 0);
@@ -466,7 +638,8 @@ fn fat64_does_not_admit_an_apple_hidden_row() {
     put_u32_be(&mut bytes, 52, 128);
     bytes[offset..].copy_from_slice(&declared);
 
-    let images = parse_macho_hardening(&bytes, &CancellationSignal::new()).unwrap();
+    let images = parse_macho_hardening(&bytes, &CancellationSignal::new())
+        .expect("FAT64 fixture parses its one declared image");
     assert_eq!(images.len(), 1);
     assert_eq!(images[0].status, BinaryHardeningImageStatus::Parsed);
 }
@@ -505,7 +678,10 @@ fn disambiguates_jvm_class_files_and_bounds_large_jvm_identity_checks() {
     put_u32_be(&mut large, 8, 0x1234);
     put_u32_be(&mut large, 12, 0);
     put_u32_be(&mut large, 16, 28);
-    let large_slice_size = large.len() as u32 - 28;
+    let large_slice_size = u32::try_from(large.len())
+        .expect("synthetic large FAT size fits u32")
+        .checked_sub(28)
+        .expect("synthetic large FAT has a header");
     put_u32_be(&mut large, 20, large_slice_size);
     put_u32_be(&mut large, 24, 0);
     assert!(matches!(
@@ -527,7 +703,8 @@ fn enforces_load_command_budget_for_thin_and_fat_images() {
     ));
 
     let bytes = fat(&[(&thin, CPU_TYPE_ARM64)]);
-    let images = parse_macho_hardening(&bytes, &CancellationSignal::new()).unwrap();
+    let images = parse_macho_hardening(&bytes, &CancellationSignal::new())
+        .expect("fat image with oversized load commands returns an image report");
     assert_eq!(images[0].status, BinaryHardeningImageStatus::Unknown);
     assert_eq!(
         images[0].reason.as_deref(),
@@ -546,10 +723,11 @@ fn preserves_unsigned_high_bit_macho_cpu_identity() {
     });
     let mut bytes = fat(&[(&image_bytes, cpu_type)]);
     put_u32_be(&mut bytes, 12, cpu_subtype);
-    let images = parse_macho_hardening(&bytes, &CancellationSignal::new()).unwrap();
+    let images = parse_macho_hardening(&bytes, &CancellationSignal::new())
+        .expect("unsigned CPU identity fixture returns a parsed image");
     let image = &images[0];
     assert_eq!(image.machine, Some(cpu_type));
-    let value = serde_json::to_value(image).unwrap();
+    let value = serde_json::to_value(image).expect("hardening image serializes to JSON");
     assert_eq!(value["machine"].as_u64(), Some(u64::from(cpu_type)));
     assert_eq!(
         value["slice"]["cpu_type"].as_u64(),

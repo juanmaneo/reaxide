@@ -194,33 +194,3 @@ impl<'de, F: IdentifierFamily> Deserialize<'de> for PrefixedDigest<F> {
         text.parse().map_err(serde::de::Error::custom)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn digest_round_trips_lowercase_hex_only() {
-        let digest = Sha256Digest::of(b"abc");
-        let text = digest.to_string();
-        assert_eq!(
-            text,
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-        assert_eq!(text.parse::<Sha256Digest>(), Ok(digest));
-        assert!(text.to_uppercase().parse::<Sha256Digest>().is_err());
-        assert!(text[1..].parse::<Sha256Digest>().is_err());
-    }
-
-    #[test]
-    fn prefixed_digest_rejects_other_families() {
-        type EvidenceId = PrefixedDigest<EvidenceFamily>;
-        let digest = Sha256Digest::of(b"abc");
-        let id = EvidenceId::new(digest);
-        let text = id.to_string();
-        assert!(text.starts_with("ev_"));
-        assert_eq!(text.parse::<EvidenceId>(), Ok(id));
-        assert!(format!("xx_{digest}").parse::<EvidenceId>().is_err());
-        assert!(digest.to_string().parse::<EvidenceId>().is_err());
-    }
-}

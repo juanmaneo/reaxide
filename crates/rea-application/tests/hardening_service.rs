@@ -4,18 +4,10 @@
 //! the public workflow; fake-provider cases cover output validation and late cancellation.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![allow(dead_code)]
-
-#[path = "../../rea-native/tests/elf_notes/fixture.rs"]
-mod fixture;
-#[path = "../../rea-native/tests/pe_hardening/fixture.rs"]
-mod pe_fixture;
 
 use std::cell::Cell;
 use std::fs;
 
-use fixture::{ImageOptions, Ownership, elf_note_fixture};
-use pe_fixture::pe_hardening_fixture;
 use rea_application::binary_diagnostics::hardening::{BinaryHardeningPort, BinaryHardeningService};
 use rea_domain::cancellation::CancellationSignal;
 use rea_domain::error::{AnalysisError, AnalysisErrorKind};
@@ -26,6 +18,8 @@ use rea_domain::native::binary_hardening::{
 };
 use rea_domain::providers::{BINARY_HARDENING_PROVIDER, ProviderIdentity};
 use rea_native::elf::BinaryHardeningProvider;
+use rea_test_fixtures::elf_notes::{ImageOptions, Ownership, elf_note_fixture};
+use rea_test_fixtures::pe_hardening::pe_hardening_fixture;
 use serde_json::json;
 
 fn report_for(path: &str) -> BinaryHardening {

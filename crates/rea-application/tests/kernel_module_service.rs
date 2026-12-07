@@ -6,16 +6,11 @@
 //! Fixtures are shared with the parser tests in `rea-native`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![allow(dead_code)]
-
-#[path = "../../rea-native/tests/kernel_module/fixture.rs"]
-mod fixture;
 
 use std::cell::Cell;
 use std::fs;
 use std::path::Path;
 
-use fixture::{KernelModuleOptions, compressed_kernel_module_container, kernel_module_fixture};
 use rea_application::binary_diagnostics::kernel_module::{KernelModulePort, KernelModuleService};
 use rea_domain::cancellation::CancellationSignal;
 use rea_domain::error::{AnalysisError, AnalysisErrorKind, CallerLifetime};
@@ -25,6 +20,9 @@ use rea_domain::native::kernel_module::{
 };
 use rea_domain::providers::{KERNEL_MODULE_PROVIDER, ProviderIdentity};
 use rea_native::elf::KernelModuleProvider;
+use rea_test_fixtures::kernel_module::{
+    KernelModuleOptions, compressed_kernel_module_container, kernel_module_fixture,
+};
 use serde_json::{Value, json};
 
 const PATH: &str = "/artifacts/demo.ko";

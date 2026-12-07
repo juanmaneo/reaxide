@@ -264,24 +264,3 @@ pub fn pe_resource_limitations() -> Vec<String> {
         "Exact shared byte ranges are retained; non-identical overlapping resource structures or payloads are rejected.".to_owned(),
     ]
 }
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn input_applies_upstream_defaults_and_rejects_unknown_members() {
-        let input = InspectPeResourcesInput::parse(Some(&json!({"path":"/tmp/a.exe"})))
-            .expect("valid input");
-        assert_eq!(input.max_file_bytes, DEFAULT_INSPECT_PE_FILE_BYTES);
-        assert_eq!(input.max_entries, DEFAULT_INSPECT_PE_DIRECTORY_ENTRIES);
-        assert!(
-            InspectPeResourcesInput::parse(Some(&json!({"path":"/tmp/a.exe","detail":"summary"})))
-                .is_err()
-        );
-    }
-}

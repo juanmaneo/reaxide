@@ -1,20 +1,14 @@
 //! `rea inspect-binary-hardening` through the compiled binary.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![allow(dead_code)]
-
-#[path = "../../rea-native/tests/elf_notes/fixture.rs"]
-mod fixture;
-#[path = "../../rea-native/tests/pe_hardening/fixture.rs"]
-mod pe_fixture;
 
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use fixture::{ImageOptions, Ownership, elf_note_fixture};
-use pe_fixture::pe_hardening_fixture;
 use rea_domain::evidence::Evidence;
+use rea_test_fixtures::elf_notes::{ImageOptions, Ownership, elf_note_fixture};
+use rea_test_fixtures::pe_hardening::pe_hardening_fixture;
 use serde_json::Value;
 
 fn rea(arguments: &[&str], cwd: Option<&Path>) -> Output {

@@ -2,13 +2,8 @@
 
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-#[allow(dead_code, clippy::too_many_arguments)]
-#[path = "../../rea-native/tests/pe_resources/fixture.rs"]
-mod fixture;
-
 use std::cell::Cell;
 
-use fixture::pe_resource_fixture;
 use rea_application::binary_diagnostics::pe_resources::{PeResourcesPort, PeResourcesService};
 use rea_domain::cancellation::CancellationSignal;
 use rea_domain::digest::Sha256Digest;
@@ -18,6 +13,7 @@ use rea_domain::native::elf::InspectedArtifact;
 use rea_domain::native::pe_resources::{InspectPeResourcesInput, PeResources};
 use rea_domain::providers::{PE_RESOURCES_PROVIDER, ProviderIdentity};
 use rea_native::pe::parse_pe_resources;
+use rea_test_fixtures::pe_resources::pe_resource_fixture;
 use serde_json::{Value, json};
 
 const PATH: &str = "/fixtures/example.exe";

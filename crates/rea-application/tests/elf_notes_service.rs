@@ -5,23 +5,19 @@
 //! Fixtures are shared with the parser tests in `rea-native`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![allow(dead_code)]
-
-#[path = "../../rea-native/tests/elf_notes/fixture.rs"]
-mod fixture;
 
 use std::fs;
 use std::path::Path;
 
-use fixture::{
-    Bits, ImageOptions, Ownership, compressed_elf_note_fixture, elf_extended_section_count_fixture,
-    elf_note, elf_note_fixture, elf_note_table_past_end, get16, get64le,
-};
 use rea_application::binary_diagnostics::elf_notes::ElfNotesService;
 use rea_domain::cancellation::CancellationSignal;
 use rea_domain::error::CallerLifetime;
 use rea_domain::evidence::Evidence;
 use rea_native::elf::ElfNotesProvider;
+use rea_test_fixtures::elf_notes::{
+    Bits, ImageOptions, Ownership, compressed_elf_note_fixture, elf_extended_section_count_fixture,
+    elf_note, elf_note_fixture, elf_note_table_past_end, get16, get64le,
+};
 use serde_json::{Value, json};
 
 fn run(arguments: Value) -> Result<Evidence, Value> {

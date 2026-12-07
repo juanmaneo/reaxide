@@ -2,10 +2,6 @@
 
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-#[allow(dead_code, clippy::too_many_arguments)]
-#[path = "pe_resources/fixture.rs"]
-mod fixture;
-
 use std::fs;
 
 use rea_domain::cancellation::CancellationSignal;
@@ -18,7 +14,7 @@ use rea_native::pe::PeResourcesProvider;
 use serde_json::Value;
 use tempfile::TempDir;
 
-use fixture::{Resource, pe_resource_fixture};
+use rea_test_fixtures::pe_resources::{Resource, pe_resource_fixture};
 
 fn fixture_path(directory: &TempDir, bytes: &[u8]) -> String {
     let path = directory.path().join("resource.exe");

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "xtask"]
+members = ["crates/*", "tests/fixtures", "xtask"]
 
 [workspace.package]
 version = "0.0.0"
@@ -21,6 +21,8 @@ rea-native = { path = "crates/rea-native" }
 rea-application = { path = "crates/rea-application" }
 rea-config = { path = "crates/rea-config" }
 rea-mcp = { path = "crates/rea-mcp" }
+# Test-only byte-level fixture builders; depend on it from `[dev-dependencies]` only.
+rea-test-fixtures = { path = "tests/fixtures" }
 
 # Typed JSON contracts. `preserve_order` keeps object members in the order
 # producers build them, matching upstream's JavaScript object output.

@@ -47,21 +47,17 @@ impl PeCertificatesProvider {
             noun: "Selected PE image",
             path: &input.path,
         };
-        let snapshot = read_stable_artifact(Path::new(&input.path), input.max_file_bytes, signal)
+        let maximum_bytes = input
+            .max_file_bytes
+            .min(MAX_INSPECT_PE_CERTIFICATE_FILE_BYTES);
+        let snapshot = read_stable_artifact(Path::new(&input.path), maximum_bytes, signal)
             .map_err(|failure| {
-            read_failure(failure, &subject, |message| {
-                file_size_failure(message, input)
-            })
-        })?;
-        let bytes = u32::try_from(snapshot.bytes.len()).map_err(|_| {
-            file_size_failure(
-                format!(
-                    "Selected artifact exceeds {} bytes: {}",
-                    input.max_file_bytes, input.path
-                ),
-                input,
-            )
-        })?;
+                read_failure(failure, &subject, |message| {
+                    file_size_failure(message, input)
+                })
+            })?;
+        // The stable reader honors this 512 MiB cap, which fits in the artifact's u32 size field.
+        let bytes = snapshot.bytes.len() as u32;
         let artifact = InspectedArtifact {
             path: input.path.clone(),
             sha256: snapshot.sha256,
@@ -151,7 +147,14 @@ fn file_size_failure(message: String, input: &InspectPeCertificatesInput) -> Ana
         )
     };
     let mut limits = Map::new();
-    limits.insert("max_file_bytes".into(), Value::from(input.max_file_bytes));
+    limits.insert(
+        "max_file_bytes".into(),
+        Value::from(
+            input
+                .max_file_bytes
+                .min(MAX_INSPECT_PE_CERTIFICATE_FILE_BYTES),
+        ),
+    );
     ResourceConstraintError::new(OPERATION, ResourceKind::FileSize, message, Some(limits))
         .with_recovery(ResourceConstraintRecovery::non_retryable(remediation))
         .into()

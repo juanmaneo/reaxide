@@ -2,15 +2,12 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[allow(dead_code, clippy::too_many_arguments)]
-#[path = "../../rea-native/tests/pe_resources/fixture.rs"]
-mod fixture;
-
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
 use rea_domain::evidence::Evidence;
+use rea_test_fixtures::pe_resources::pe_resource_fixture;
 use serde_json::{Value, json};
 
 struct Run {
@@ -96,7 +93,7 @@ fn assert_identity(value: &Value) {
 fn reports_the_complete_resource_inventory_and_default_budgets() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("resources.exe");
-    let fixture = fixture::pe_resource_fixture(true, None);
+    let fixture = pe_resource_fixture(true, None);
     write(&path, &fixture.bytes);
     let selected = path.to_str().unwrap();
 
@@ -279,7 +276,7 @@ fn reports_the_complete_resource_inventory_and_default_budgets() {
 fn passes_explicit_budget_flags_through_to_the_service() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("bounded.exe");
-    let fixture = fixture::pe_resource_fixture(false, None);
+    let fixture = pe_resource_fixture(false, None);
     write(&path, &fixture.bytes);
     let selected = path.to_str().unwrap();
 
@@ -327,7 +324,7 @@ fn projects_malformed_input_and_resource_budget_failures() {
     );
 
     let valid_path = directory.path().join("resource.exe");
-    let fixture = fixture::pe_resource_fixture(false, None);
+    let fixture = pe_resource_fixture(false, None);
     write(&valid_path, &fixture.bytes);
     let selected = valid_path.to_str().unwrap();
 

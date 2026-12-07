@@ -4,18 +4,16 @@
 //! are shared with the parser tests in `rea-native`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![allow(dead_code)]
-
-#[path = "../../rea-native/tests/kernel_module/fixture.rs"]
-mod fixture;
 
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use fixture::{KernelModuleOptions, compressed_kernel_module_container, kernel_module_fixture};
 use rea_domain::evidence::Evidence;
 use rea_domain::native::kernel_module::KernelModuleCodec;
+use rea_test_fixtures::kernel_module::{
+    KernelModuleOptions, compressed_kernel_module_container, kernel_module_fixture,
+};
 use serde_json::{Value, json};
 
 fn rea(arguments: &[&str], cwd: Option<&Path>) -> Output {

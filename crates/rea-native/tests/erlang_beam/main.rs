@@ -3,12 +3,6 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod fixture;
-
-use fixture::{
-    OTP29_FIXTURE, append_chunks, chunks_fixture, declared_rows_fixture, erlang_beam_fixture,
-    legacy_atoms_fixture, many_atoms_fixture,
-};
 use rea_domain::digest::Sha256Digest;
 use rea_domain::erlang::beam::{
     BeamAtomEncoding, BeamExport, BeamForm, BeamImport, BeamLambda, ErlangBeam,
@@ -16,6 +10,10 @@ use rea_domain::erlang::beam::{
 };
 use rea_domain::native::elf::{ElfFileRange, InspectedArtifact};
 use rea_native::erlang::{ErlangBeamFailure, parse_erlang_beam};
+use rea_test_fixtures::erlang_beam::{
+    OTP29_FIXTURE, append_chunks, chunks_fixture, declared_rows_fixture, erlang_beam_fixture,
+    legacy_atoms_fixture, many_atoms_fixture,
+};
 
 const PATH: &str = "/artifacts/app.beam";
 

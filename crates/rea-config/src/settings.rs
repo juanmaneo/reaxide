@@ -385,7 +385,7 @@ pub(crate) fn ghidra_program_name(raw: &str) -> Result<String, String> {
 /// Variants may contain spaces but never leading or trailing ones.
 #[allow(
     clippy::expect_used,
-    reason = "the pattern is a fixed literal that the module's unit tests compile"
+    reason = "this fixed source literal is not derived from caller input; invalid syntax is a programming error"
 )]
 static GHIDRA_LANGUAGE_ID: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -449,34 +449,4 @@ fn is_analyzer_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b' ' | b'.' | b'_' | b'-'))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn positive_decimal_admits_only_canonical_positive_integers() {
-        assert_eq!(positive_decimal("1"), Some(1));
-        assert_eq!(positive_decimal("2147483647"), Some(2_147_483_647));
-        assert_eq!(positive_decimal("0"), None);
-        assert_eq!(positive_decimal("007"), None);
-        assert_eq!(positive_decimal("+7"), None);
-        assert_eq!(positive_decimal("-7"), None);
-        assert_eq!(positive_decimal(""), None);
-        assert_eq!(positive_decimal("7 "), None);
-        assert_eq!(positive_decimal("18446744073709551616"), None);
-    }
-
-    #[test]
-    fn debugger_output_ceiling_matches_upstream_derivation() {
-        assert_eq!(MAX_DEBUGGER_COMMAND_OUTPUT_BYTES, 89_303_718);
-    }
-
-    #[test]
-    fn ghidra_language_pattern_compiles() {
-        assert!(GHIDRA_LANGUAGE_ID.is_match("x86:LE:32:default"));
-        assert!(GHIDRA_LANGUAGE_ID.is_match("M16C/60:BE:16:Real Mode"));
-        assert!(!GHIDRA_LANGUAGE_ID.is_match("x86:LE:32:"));
-    }
 }

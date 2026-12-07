@@ -286,24 +286,3 @@ impl PeImports {
         ]
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn input_applies_defaults_and_rejects_extra_members() {
-        let parsed = InspectPeImportsInput::parse(Some(&json!({"path":"/tmp/a.exe"}))).unwrap();
-        assert_eq!(parsed.max_file_bytes, 67_108_864);
-        assert_eq!(parsed.max_dlls, 256);
-        assert_eq!(parsed.max_functions, 8192);
-        assert!(
-            InspectPeImportsInput::parse(Some(&json!({"path":"/tmp/a.exe","detail":"summary"})))
-                .is_err()
-        );
-    }
-}

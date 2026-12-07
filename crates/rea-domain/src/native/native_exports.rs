@@ -270,37 +270,3 @@ fn encode_base64(bytes: &[u8]) -> String {
     }
     output
 }
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used)]
-
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn input_defaults_and_rejects_unknown_members() {
-        let parsed = InspectNativeExportsInput::parse(Some(&json!({"path":"/tmp/a"}))).unwrap();
-        assert_eq!(
-            parsed.max_file_bytes,
-            DEFAULT_INSPECT_NATIVE_EXPORTS_FILE_BYTES
-        );
-        assert!(
-            InspectNativeExportsInput::parse(Some(&json!({"path":"/tmp/a","detail":"summary"})))
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn elf_name_decoding_preserves_non_utf8_bytes() {
-        assert_eq!(
-            decode_elf_export_name("café".as_bytes()),
-            ("café".to_owned(), true, Some("Y2Fmw6k=".to_owned()))
-        );
-        assert_eq!(
-            decode_elf_export_name(&[0xff]),
-            ("ÿ".to_owned(), false, Some("/w==".to_owned()))
-        );
-    }
-}

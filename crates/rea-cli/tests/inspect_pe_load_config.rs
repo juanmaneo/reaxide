@@ -2,13 +2,10 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[allow(dead_code)]
-#[path = "../../rea-native/tests/pe_load_config/fixture.rs"]
-mod fixture;
-
 use std::fs;
 use std::process::Command;
 
+use rea_test_fixtures::pe_load_config as fixture;
 use serde_json::Value;
 
 #[test]
