@@ -9,13 +9,16 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+rea-config.workspace = true
 rea-domain.workspace = true
+rea-filesystem.workspace = true
 rea-native.workspace = true
+rea-process.workspace = true
+tempfile.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 # Shared ELF note fixture builders (`rea-native/tests/elf_notes/fixture.rs`).
 flate2.workspace = true
 ruzstd.workspace = true

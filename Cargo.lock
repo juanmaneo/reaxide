@@ -349,8 +349,11 @@ name = "rea-application"
 version = "0.0.0"
 dependencies = [
  "flate2",
+ "rea-config",
  "rea-domain",
+ "rea-filesystem",
  "rea-native",
+ "rea-process",
  "ruzstd",
  "serde",
  "serde_json",
@@ -440,6 +443,7 @@ name = "rea-process"
 version = "0.0.0"
 dependencies = [
  "rea-domain",
+ "rustix",
 ]
 
 [[package]]

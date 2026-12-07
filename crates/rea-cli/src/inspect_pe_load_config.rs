@@ -16,6 +16,7 @@ pub fn run(arguments: &InspectPeLoadConfigArguments, controls: OutputControls) -
         command: "inspect-pe-load-config",
         operation: OPERATION,
         path: &arguments.path,
+        text_options: &[],
         options: &[
             ("max_file_bytes", &arguments.max_file_bytes),
             ("max_callbacks", &arguments.max_callbacks),

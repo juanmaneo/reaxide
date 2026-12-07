@@ -17,6 +17,7 @@ pub fn run(arguments: &InspectErlangBeamArguments, controls: OutputControls) -> 
         command: "inspect-erlang-beam",
         operation: OPERATION,
         path: &arguments.path,
+        text_options: &[],
         options: &[
             ("max_file_bytes", &arguments.max_file_bytes),
             ("max_chunks", &arguments.max_chunks),

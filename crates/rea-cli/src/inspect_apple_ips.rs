@@ -17,6 +17,7 @@ pub fn run(arguments: &InspectAppleIpsArguments, controls: OutputControls) -> Ex
         command: "inspect-apple-ips",
         operation: OPERATION,
         path: &arguments.path,
+        text_options: &[],
         options: &[
             ("max_file_bytes", &arguments.max_file_bytes),
             ("max_threads", &arguments.max_threads),

@@ -17,6 +17,7 @@ pub fn run(arguments: &InspectRustBinaryArguments, controls: OutputControls) -> 
         command: "inspect-rust-binary",
         operation: OPERATION,
         path: &arguments.path,
+        text_options: &[],
         options: &[("architecture", &arguments.architecture)],
     };
     evidence_command::run(&selection, controls, |raw, signal| {

@@ -17,6 +17,7 @@ pub fn run(arguments: &InspectPeImportsArguments, controls: OutputControls) -> E
         command: "inspect-pe-imports",
         operation: OPERATION,
         path: &arguments.path,
+        text_options: &[],
         options: &[
             ("max_file_bytes", &arguments.max_file_bytes),
             ("max_dlls", &arguments.max_dlls),

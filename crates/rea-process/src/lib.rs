@@ -1,17 +1,23 @@
 //! Shared process ownership and lifecycle primitives.
 //!
-//! This crate currently owns one direct child through [`OwnedChild`]. It does
-//! not yet identify or clean up descendants, supervise provider output, or
-//! implement the broader process-ownership protocol from upstream
+//! This crate owns direct children through [`OwnedChild`] and provides a
+//! bounded, process-group-aware command runner for local providers. It does not
+//! yet implement the broader process-ownership protocol from upstream
 //! `src/process/`.
 
 use std::fmt;
 use std::io;
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use rea_domain::cancellation::CancellationSignal;
+
+mod supervised;
+
+pub use supervised::{
+    BoundedCommandFailure, BoundedCommandFailureReason, BoundedCommandOutput, run_bounded_command,
+};
 
 /// An owned direct child process.
 ///
@@ -21,6 +27,7 @@ use rea_domain::cancellation::CancellationSignal;
 #[derive(Debug)]
 pub struct OwnedChild {
     child: Child,
+    process_group: bool,
 }
 
 impl OwnedChild {
@@ -29,7 +36,72 @@ impl OwnedChild {
     /// The command is not run through a shell. This owner covers the direct
     /// child only; it does not prove ownership of descendants.
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
-        command.spawn().map(|child| Self { child })
+        command.spawn().map(|child| Self {
+            child,
+            process_group: false,
+        })
+    }
+
+    /// Spawn a child as the leader of a new process group on Unix.
+    ///
+    /// On other hosts this falls back to direct-child ownership. Provider
+    /// adapters that require descendant cleanup must refuse unsupported hosts.
+    pub fn spawn_process_group(command: &mut Command) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+            command.spawn().map(|child| Self {
+                child,
+                process_group: true,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Self::spawn(command)
+        }
+    }
+
+    /// Observe direct-child termination without relinquishing the owner.
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        self.child.try_wait()
+    }
+
+    /// Take the child's piped stdout, if it was requested before spawn.
+    pub fn take_stdout(&mut self) -> Option<ChildStdout> {
+        self.child.stdout.take()
+    }
+
+    /// Take the child's piped stderr, if it was requested before spawn.
+    pub fn take_stderr(&mut self) -> Option<ChildStderr> {
+        self.child.stderr.take()
+    }
+
+    /// Send SIGKILL to the owned Unix process group.
+    ///
+    /// The group was created by [`Self::spawn_process_group`], and its ID is
+    /// the child PID retained by this owner. This does not prove that a child
+    /// which deliberately leaves its process group is still owned.
+    pub fn kill_process_group(&mut self) -> io::Result<()> {
+        if !self.process_group {
+            return self.child.kill();
+        }
+        #[cfg(unix)]
+        {
+            use rustix::process::{Pid, Signal, kill_process_group};
+
+            let raw_pid = i32::try_from(self.child.id()).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "child ID exceeds pid_t")
+            })?;
+            let pid = Pid::from_raw(raw_pid).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "child ID must be positive")
+            })?;
+            kill_process_group(pid, Signal::KILL).map_err(io::Error::from)
+        }
+        #[cfg(not(unix))]
+        {
+            self.child.kill()
+        }
     }
 
     /// The operating-system process identifier while the child is owned.
@@ -96,7 +168,7 @@ impl OwnedChild {
             }
         }
 
-        if let Err(kill_error) = self.child.kill() {
+        if let Err(kill_error) = self.kill_process_group() {
             match self.child.try_wait() {
                 Ok(Some(status)) => return CleanupOutcome::AlreadyExited(status),
                 Ok(None) => {

@@ -26,8 +26,10 @@ pub struct Selection<'a> {
     pub operation: &'static str,
     /// The selected path as the operator wrote it.
     pub path: &'a str,
-    /// Optional numeric members, as text, keyed by their input member name.
+    /// Optional members, as text, keyed by their input member name.
     pub options: &'a [(&'static str, &'a Option<String>)],
+    /// Required or optional string members forwarded without numeric coercion.
+    pub text_options: &'a [(&'static str, &'a str)],
 }
 
 /// Run `workflow` over the selection and write its one result document.
@@ -98,6 +100,9 @@ fn raw_input(selection: &Selection<'_>) -> Result<Value, AnalysisError> {
         if let Some(text) = value {
             raw.insert((*key).into(), number_or_text(text));
         }
+    }
+    for (key, value) in selection.text_options {
+        raw.insert((*key).into(), Value::String((*value).to_owned()));
     }
     Ok(Value::Object(raw))
 }

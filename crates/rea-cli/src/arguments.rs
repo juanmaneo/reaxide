@@ -24,6 +24,8 @@ pub struct Cli {
     reason = "variants mirror the CLI command names, which share the inspect- prefix"
 )]
 pub enum Command {
+    /// Decompile one function with the selected deep-analysis provider
+    Decompile(DecompileArguments),
     /// Inspect Apple .ips crash reports without executing a target
     InspectAppleIps(InspectAppleIpsArguments),
     /// Inspect ELF PT_NOTE and SHT_NOTE identities without executing the image
@@ -52,6 +54,18 @@ pub enum Command {
     InspectRustBinary(InspectRustBinaryArguments),
     /// Serve the ported tools over MCP on stdin and stdout
     Mcp,
+}
+
+/// Arguments of `decompile`.
+#[derive(Debug, Args)]
+pub struct DecompileArguments {
+    /// Local binary to decompile
+    pub path: String,
+    /// Function address in decimal or 0x-prefixed hexadecimal
+    pub address: String,
+    /// Deep-analysis provider ID (defaults to REA_ANALYSIS_PROVIDER or auto)
+    #[arg(long)]
+    pub provider: Option<String>,
 }
 
 /// Arguments of `inspect-apple-ips`.

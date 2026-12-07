@@ -30,6 +30,7 @@ Ported end to end:
 | ELF notes | `rea inspect-elf-notes PATH` | `PT_NOTE`/`SHT_NOTE` owners and types, GNU build-id and ABI-tag fields, with Evidence |
 | Linux kernel modules | `rea inspect-kernel-module PATH` | `.modinfo` entries, `__versions` CRCs, `__ksymtab*` sections, init/exit text, and the appended signature trailer; compressed `.ko` containers are recognized, not decoded |
 | Native exports | `rea inspect-native-exports PATH` | PE and ELF export tables, coverage and Evidence |
+| Single-function decompile | `rea decompile PATH ADDRESS` | Kuna pseudocode and artifact-bound Evidence; single-function output does not include project-wide prototype context |
 
 Shared foundations are in place: the analysis error contract, the Evidence
 envelope, canonical JSON digests (RFC 8785, verified against upstream output),
@@ -52,6 +53,18 @@ Inspect the notes of an ELF binary:
 ./target/release/rea inspect-elf-notes /absolute/path/to/binary --json
 ```
 
+Decompile one function through a Kuna executable you provide locally:
+
+```bash
+REA_KUNA_COMMAND=/absolute/path/to/kuna \
+  ./target/release/rea decompile /absolute/path/to/binary 0x401000 --json
+```
+
+For deep analysis, `auto` currently selects Kuna. `--provider` overrides
+`REA_ANALYSIS_PROVIDER`; this command fails closed for provider IDs not yet
+ported. `REA_KUNA_TIMEOUT_MS` sets the per-function deadline (default 120000 ms).
+REA does not download, install, or contact the Kuna website as an API.
+
 The result is Evidence JSON: the findings, their provenance, and the
 limitations. Failure results are projected error JSON with exit code 1.
 
@@ -64,8 +77,11 @@ share the same workflows. The ELF notes and kernel module capabilities are
 available as both; the others are CLI-only until they land.
 
 Static readers parse bytes that were already read; they never run the target.
-Capabilities that must execute, inject into, or mutate a target are not ported
-yet; when they are, they will run it inside a container, never on the host.
+The one-function deep-analysis command invokes the caller-supplied Kuna program
+locally with a private staged copy of the selected input, leaving the original
+artifact untouched. Capabilities that must execute, inject into, or mutate a
+target are not ported yet; when they are, they will run inside a container,
+never on the host.
 
 ## Design
 
@@ -80,9 +96,9 @@ yet; when they are, they will run it inside a container, never on the host.
   unknowns are distinguished, and provenance survives both adapters.
 - **Linux and FreeBSD.** These are the primary platforms for development and
   use. macOS and Windows hosts are a non-goal.
-- **Bring your own tools.** Ghidra, IDA, Hopper, debuggers, and the container
-  engine are supplied by you. `reaxide` never installs or upgrades unrelated
-  software.
+- **Bring your own tools.** Kuna, Ghidra, IDA, Hopper, debuggers, and the
+  container engine are supplied by you. `reaxide` never installs or upgrades
+  unrelated software.
 - **Fail closed.** Capabilities with unresolved scope, authority, or
   side-effect questions are not integrated. Targets that cannot run in a
   matching container are refused, not guessed at.

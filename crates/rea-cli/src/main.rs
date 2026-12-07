@@ -7,6 +7,7 @@
 //! Upstream reference: `upstream:src/cli/` and `upstream:src/cliOutput.ts`.
 
 mod arguments;
+mod decompile;
 mod evidence_command;
 mod inspect_apple_ips;
 mod inspect_binary_hardening;
@@ -45,6 +46,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let controls = cli.output.controls();
     let code = match cli.command {
+        Command::Decompile(arguments) => decompile::run(&arguments, controls),
         Command::InspectAppleIps(arguments) => inspect_apple_ips::run(&arguments, controls),
         Command::InspectElfNotes(arguments) => inspect_elf_notes::run(&arguments, controls),
         Command::InspectElectronFuses(arguments) => {

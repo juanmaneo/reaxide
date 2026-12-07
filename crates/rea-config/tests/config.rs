@@ -6,12 +6,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::path::PathBuf;
 
 use rea_config::{
     AnalysisProviderSelector, AppConfig, ConfigurationError, ConfigurationSettingIssue,
     Environment, GhidraLanguageOverride, GhidraProjectSelection, HopperTargetKind, LogLevel,
     McpInputSchemaProfile, McpOutputSchemaProfile, McpToolCatalogProfile, ResolvedValue,
-    ValueSource, parse_config, parse_environment,
+    ValueSource, parse_analysis_provider_setting, parse_config, parse_environment,
+    parse_kuna_settings,
 };
 
 const INVALID_ENVIRONMENT: &str = "Invalid REA environment configuration";
@@ -293,6 +296,55 @@ fn analysis_provider_admits_auto_or_a_lowercase_provider_id() {
             "{refused:?} should be refused"
         );
     }
+}
+
+#[test]
+fn local_kuna_settings_admit_an_absolute_executable_and_default_timeout() {
+    let settings = parse_kuna_settings(Some(OsStr::new("/opt/kuna/bin/kuna")), None)
+        .expect("absolute caller-supplied Kuna path should be admitted");
+
+    assert_eq!(settings.command, PathBuf::from("/opt/kuna/bin/kuna"));
+    assert_eq!(settings.timeout_ms, 120_000);
+}
+
+#[test]
+fn local_kuna_settings_refuse_missing_or_relative_executable_paths() {
+    for command in [None, Some(OsStr::new("kuna"))] {
+        let error = parse_kuna_settings(command, None)
+            .expect_err("Kuna command must be an absolute caller-supplied path");
+        assert_eq!(error.settings[0].setting, "REA_KUNA_COMMAND");
+    }
+}
+
+#[test]
+fn local_kuna_settings_refuse_nonpositive_nondecimal_and_overflowing_timeouts() {
+    for timeout in ["", "0", "-1", "12ms", "18446744073709551616"] {
+        let error = parse_kuna_settings(Some(OsStr::new("/opt/kuna")), Some(timeout))
+            .expect_err("timeout must be a positive decimal integer");
+        assert_eq!(error.settings[0].setting, "REA_KUNA_TIMEOUT_MS");
+    }
+}
+
+#[test]
+fn analysis_provider_setting_defaults_to_auto_and_preserves_unknown_ids() {
+    assert_eq!(
+        parse_analysis_provider_setting(None).expect("missing provider should select auto"),
+        AnalysisProviderSelector::Auto
+    );
+    assert_eq!(
+        parse_analysis_provider_setting(Some("kuna"))
+            .expect("Kuna is a valid explicit provider ID"),
+        AnalysisProviderSelector::Provider("kuna".to_owned())
+    );
+    assert_eq!(
+        parse_analysis_provider_setting(Some("ghidra"))
+            .expect("valid but unimplemented IDs remain available to fail-closed routers"),
+        AnalysisProviderSelector::Provider("ghidra".to_owned())
+    );
+    assert!(
+        parse_analysis_provider_setting(Some("Kuna")).is_err(),
+        "provider IDs must follow the lowercase ID grammar"
+    );
 }
 
 #[test]

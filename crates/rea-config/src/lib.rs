@@ -11,6 +11,7 @@ mod types;
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
+use std::path::PathBuf;
 
 use settings::{
     DEFAULT_BRIDGE_MAX_REQUEST_BYTES, DEFAULT_HOPPER_CALLER_SCAN_BUDGET_MS,
@@ -23,6 +24,15 @@ pub use types::{
     HopperTargetKind, LogLevel, MCP_TOOL_FAMILY_IDS, McpInputSchemaProfile, McpOutputSchemaProfile,
     McpToolCatalogProfile, McpToolFamily, ResolvedValue, ValueSource,
 };
+
+/// Settings admitted for one local Kuna invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KunaSettings {
+    /// Absolute executable path supplied by the caller.
+    pub command: PathBuf,
+    /// Maximum wall-clock duration for one function decompile.
+    pub timeout_ms: u64,
+}
 
 /// One refused setting and the first constraint it failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +72,99 @@ impl ConfigurationError {
             message: message.into(),
             settings,
         }
+    }
+}
+
+/// Parse the single analysis-provider selector without admitting unrelated
+/// settings. `None` selects `auto`; explicit provider IDs retain their text so
+/// capability routers can fail closed for providers they do not implement.
+pub fn parse_analysis_provider_setting(
+    raw: Option<&str>,
+) -> Result<AnalysisProviderSelector, ConfigurationError> {
+    let parsed = raw.map_or(
+        Ok(AnalysisProviderSelector::Auto),
+        settings::analysis_provider,
+    );
+    parsed.map_err(|constraint| {
+        ConfigurationError::new(
+            environment::INVALID_ENVIRONMENT,
+            vec![ConfigurationSettingIssue::new(
+                "REA_ANALYSIS_PROVIDER",
+                constraint,
+            )],
+        )
+    })
+}
+
+/// Admit Kuna's local executable and one-function timeout without admitting
+/// unrelated REA settings.
+pub fn parse_kuna_settings(
+    command: Option<&OsStr>,
+    timeout_ms: Option<&str>,
+) -> Result<KunaSettings, ConfigurationError> {
+    const DEFAULT_TIMEOUT_MS: u64 = 120_000;
+    const COMMAND_CONSTRAINT: &str =
+        "REA_KUNA_COMMAND must be an absolute path to a caller-supplied Kuna executable.";
+    const TIMEOUT_CONSTRAINT: &str =
+        "REA_KUNA_TIMEOUT_MS must be a positive decimal integer; the default is 120000 ms.";
+
+    let mut issues = Vec::new();
+    let command = match command {
+        Some(value) => {
+            let path = PathBuf::from(value);
+            if path.is_absolute() && !value.to_string_lossy().contains('\0') {
+                Some(path)
+            } else {
+                issues.push(ConfigurationSettingIssue::new(
+                    "REA_KUNA_COMMAND",
+                    COMMAND_CONSTRAINT,
+                ));
+                None
+            }
+        }
+        None => {
+            issues.push(ConfigurationSettingIssue::new(
+                "REA_KUNA_COMMAND",
+                COMMAND_CONSTRAINT,
+            ));
+            None
+        }
+    };
+    let timeout_ms = match timeout_ms {
+        None => Some(DEFAULT_TIMEOUT_MS),
+        Some(raw) => match raw.parse::<u64>() {
+            Ok(value)
+                if !raw.is_empty()
+                    && raw.bytes().all(|byte| byte.is_ascii_digit())
+                    && value > 0 =>
+            {
+                Some(value)
+            }
+            Ok(_) | Err(_) => {
+                issues.push(ConfigurationSettingIssue::new(
+                    "REA_KUNA_TIMEOUT_MS",
+                    TIMEOUT_CONSTRAINT,
+                ));
+                None
+            }
+        },
+    };
+
+    if !issues.is_empty() {
+        return Err(ConfigurationError::new(
+            environment::INVALID_ENVIRONMENT,
+            issues,
+        ));
+    }
+    match (command, timeout_ms) {
+        (Some(command), Some(timeout_ms)) => Ok(KunaSettings {
+            command,
+            timeout_ms,
+        }),
+        _ => Err(ConfigurationError::new(
+            environment::INVALID_ENVIRONMENT,
+            Vec::new(),
+        )),
     }
 }
 

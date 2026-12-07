@@ -17,6 +17,7 @@ pub fn run(arguments: &InspectBinaryHardeningArguments, controls: OutputControls
         command: "inspect-binary-hardening",
         operation: OPERATION,
         path: &arguments.path,
+        text_options: &[],
         options: &[("max_file_bytes", &arguments.max_file_bytes)],
     };
     evidence_command::run(&selection, controls, |raw, signal| {
