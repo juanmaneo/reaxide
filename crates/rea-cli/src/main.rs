@@ -12,6 +12,7 @@ mod evidence_command;
 mod inspect_apple_ips;
 mod inspect_binary_hardening;
 mod inspect_byte_entropy;
+mod inspect_devicetree;
 mod inspect_electron_fuses;
 mod inspect_elf_notes;
 mod inspect_erlang_beam;
@@ -50,6 +51,7 @@ fn main() -> ExitCode {
         Command::Decompile(arguments) => decompile::run(&arguments, controls),
         Command::InspectAppleIps(arguments) => inspect_apple_ips::run(&arguments, controls),
         Command::InspectElfNotes(arguments) => inspect_elf_notes::run(&arguments, controls),
+        Command::InspectDevicetree(arguments) => inspect_devicetree::run(&arguments, controls),
         Command::InspectElectronFuses(arguments) => {
             inspect_electron_fuses::run(&arguments, controls)
         }

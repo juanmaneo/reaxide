@@ -30,6 +30,8 @@ pub enum Command {
     InspectAppleIps(InspectAppleIpsArguments),
     /// Inspect ELF PT_NOTE and SHT_NOTE identities without executing the image
     InspectElfNotes(InspectElfNotesArguments),
+    /// Inspect flattened devicetree headers, nodes and properties without executing a target
+    InspectDevicetree(InspectDevicetreeArguments),
     /// Inspect Electron fuse wires without modifying or launching the target
     InspectElectronFuses(InspectElectronFusesArguments),
     /// Inspect Linux kernel module metadata without executing the module
@@ -114,6 +116,25 @@ pub struct InspectElfNotesArguments {
 pub struct InspectElectronFusesArguments {
     /// Local Electron executable, Electron Framework binary, or macOS .app bundle
     pub path: String,
+}
+
+/// Arguments of `inspect-devicetree`.
+#[derive(Debug, Args)]
+pub struct InspectDevicetreeArguments {
+    /// Local FDT v16/v17 flattened devicetree blob
+    pub path: String,
+    /// Maximum stable artifact bytes to read (default 4 MiB)
+    #[arg(long)]
+    pub max_file_bytes: Option<String>,
+    /// Maximum FDT nodes to examine (default 8192)
+    #[arg(long)]
+    pub max_nodes: Option<String>,
+    /// Maximum FDT properties and memory reservations to examine (default 32768)
+    #[arg(long)]
+    pub max_properties: Option<String>,
+    /// Maximum node nesting depth (default 64)
+    #[arg(long)]
+    pub max_depth: Option<String>,
 }
 
 /// Arguments of `inspect-kernel-module`.

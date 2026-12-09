@@ -4,6 +4,7 @@
 //! the tool results. Fixtures are shared with the ELF note parser tests in
 //! `rea-native`.
 
+// The integration assertions panic when a public response violates its contract.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::io::Cursor;
@@ -211,6 +212,7 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
             "inspect_electron_fuses",
             "inspect_go_binary",
             "inspect_rust_binary",
+            "inspect_devicetree",
         ]
     );
     for tool in tools {
@@ -238,6 +240,7 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
                     | "inspect_byte_entropy"
                     | "inspect_native_exports"
                     | "inspect_electron_fuses"
+                    | "inspect_devicetree"
             )
         ) {
             assert_eq!(
@@ -295,6 +298,28 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
     );
     assert!(tools[13]["inputSchema"]["properties"]["detail"].is_null());
     assert!(tools[13]["inputSchema"]["properties"]["view"].is_null());
+    assert_eq!(tools[14]["title"], "Inspect Devicetree");
+    assert_eq!(
+        tools[14]["inputSchema"]["properties"]["max_file_bytes"]["minimum"],
+        40
+    );
+    assert_eq!(
+        tools[14]["inputSchema"]["properties"]["max_file_bytes"]["default"],
+        4_194_304
+    );
+    assert_eq!(
+        tools[14]["inputSchema"]["properties"]["max_nodes"]["maximum"],
+        65_536
+    );
+    assert_eq!(
+        tools[14]["inputSchema"]["properties"]["max_properties"]["default"],
+        32_768
+    );
+    assert_eq!(
+        tools[14]["inputSchema"]["properties"]["max_depth"]["maximum"],
+        256
+    );
+    assert!(tools[14]["inputSchema"]["properties"]["detail"].is_null());
     assert_eq!(
         tools[1]["inputSchema"]["properties"]["max_threads"]["default"],
         256

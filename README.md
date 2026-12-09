@@ -28,6 +28,7 @@ Ported end to end:
 | Capability | Command | What it returns |
 | ---------- | ------- | -------------- |
 | ELF notes | `rea inspect-elf-notes PATH` | `PT_NOTE`/`SHT_NOTE` owners and types, GNU build-id and ABI-tag fields, with Evidence |
+| Flattened devicetree | `rea inspect-devicetree PATH` | FDT v16/v17 headers, reservations, nodes, bounded property previews, selected derived values and Evidence; MCP summary views are not ported |
 | Linux kernel modules | `rea inspect-kernel-module PATH` | `.modinfo` entries, `__versions` CRCs, `__ksymtab*` sections, init/exit text, and the appended signature trailer; compressed `.ko` containers are recognized, not decoded |
 | Native exports | `rea inspect-native-exports PATH` | PE and ELF export tables, coverage and Evidence |
 | PE Authenticode certificates | `rea inspect-pe-certificates PATH` | `WIN_CERTIFICATE` ranges and types, PKCS#7 signer and embedded X.509 identities; signatures are not verified |
@@ -36,8 +37,8 @@ Ported end to end:
 Shared foundations are in place: the analysis error contract, the Evidence
 envelope, canonical JSON digests (RFC 8785, verified against upstream output),
 bounded identity-checked file reads, typed input admission, and the CLI
-skeleton. `rea mcp` currently serves the ELF notes and kernel module tools over
-stdio.
+skeleton. `rea mcp` serves the ELF notes, flattened devicetree and kernel module
+tools over stdio.
 
 ## Quick start
 
@@ -74,8 +75,8 @@ limitations. Failure results are projected error JSON with exit code 1.
 You point `reaxide` at a local target. It inspects the target with the
 capability you selected, and returns findings with their evidence: what was
 observed, what was derived, what remains unknown. CLI commands and MCP tools
-share the same workflows. The ELF notes and kernel module capabilities are
-available as both; the others are CLI-only until they land.
+share the same workflows. The ELF notes, flattened devicetree and kernel module
+capabilities are available as both; the others are CLI-only until they land.
 
 Static readers parse bytes that were already read; they never run the target.
 The one-function deep-analysis command invokes the caller-supplied Kuna program

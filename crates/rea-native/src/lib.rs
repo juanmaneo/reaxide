@@ -9,6 +9,7 @@
 pub mod apple_ips;
 mod artifact_read;
 pub mod byte_entropy;
+pub mod devicetree;
 pub mod electron_fuses;
 pub mod elf;
 pub mod erlang;

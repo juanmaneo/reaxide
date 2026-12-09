@@ -12,6 +12,7 @@ pub mod digest;
 pub mod erlang;
 pub mod error;
 pub mod evidence;
+pub mod firmware;
 pub mod go;
 pub mod go_binary;
 pub mod go_binary_view;

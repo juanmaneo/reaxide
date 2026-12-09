@@ -7,7 +7,7 @@
 //! result shapes.
 
 use rea_application::binary_diagnostics::{
-    apple_ips::AppleIpsService, byte_entropy::ByteEntropyService,
+    apple_ips::AppleIpsService, byte_entropy::ByteEntropyService, devicetree::DevicetreeService,
     electron_fuses::ElectronFuseService, elf_notes::ElfNotesService,
     hardening::BinaryHardeningService, kernel_module::KernelModuleService,
     native_exports::NativeExportsService, pe_certificates::PeCertificatesService,
@@ -27,6 +27,12 @@ use rea_domain::erlang::beam::{
 };
 use rea_domain::error::{AnalysisError, CallerLifetime};
 use rea_domain::evidence::Evidence;
+use rea_domain::firmware::devicetree::{
+    DEFAULT_INSPECT_DEVICETREE_DEPTH, DEFAULT_INSPECT_DEVICETREE_FILE_BYTES,
+    DEFAULT_INSPECT_DEVICETREE_NODES, DEFAULT_INSPECT_DEVICETREE_PROPERTIES,
+    MAX_INSPECT_DEVICETREE_DEPTH, MAX_INSPECT_DEVICETREE_FILE_BYTES, MAX_INSPECT_DEVICETREE_NODES,
+    MAX_INSPECT_DEVICETREE_PROPERTIES,
+};
 use rea_domain::json::{JsonLayout, MAX_SAFE_INTEGER, to_json_string};
 use rea_domain::native::apple_ips::{
     DEFAULT_INSPECT_APPLE_IPS_INTEGER_TEXT_BYTES, MAX_INSPECT_APPLE_IPS_FILE_BYTES,
@@ -75,6 +81,7 @@ use rea_native::NativeExportsProvider;
 use rea_native::RustBinaryProvider;
 use rea_native::apple_ips::AppleIpsProvider;
 use rea_native::byte_entropy::ByteEntropyProvider;
+use rea_native::devicetree::DevicetreeProvider;
 use rea_native::elf::{BinaryHardeningProvider, ElfNotesProvider, KernelModuleProvider};
 use rea_native::erlang::BeamProvider;
 use rea_native::pe::{
@@ -106,7 +113,7 @@ struct Tool {
 
 const FILE_BYTES_DESCRIPTION: &str = "Maximum stable artifact bytes to read (default 64 MiB)";
 
-const TOOLS: [Tool; 14] = [
+const TOOLS: [Tool; 15] = [
     Tool {
         name: "inspect_elf_notes",
         description: "Inspect one explicit local ELF32/ELF64 image's PT_NOTE program headers and SHT_NOTE sections without executing it or opening a disassembler. Returns note-table file ranges, owners, types, descriptor SHA-256 and hex previews, plus GNU build-id, ABI-tag and gold-version fields and Linux CORE process, mapping, signal, and auxv notes when those descriptors match. A missing table is observed absence of those declarations, not proof the image never carried notes in another container. Reads a stable regular file; malformed ELF headers, truncated notes and exhausted budgets return no partial success. Portable on supported Node hosts; no debug package or catalog is required.",
@@ -469,6 +476,51 @@ const TOOLS: [Tool; 14] = [
         architecture: true,
         run: run_rust_binary,
     },
+    Tool {
+        name: "inspect_devicetree",
+        description: "Inspect one explicit local flattened devicetree blob (FDT v16/v17) without executing it or using external tools. Returns the validated header, memory reservations, flat node/property tree with bounded raw hex, derived standard strings and cells, parent-sized reg tuples, aliases, and selected single-cell phandle references with unresolved targets. Binding-specific arrays, overlays and runtime hardware remain unknown. Malformed structure or exhausted named budgets returns no partial success. Complete output only.",
+        path_description: "Absolute filesystem path to a flattened FDT v16/v17 blob",
+        integers: &[
+            (
+                "max_file_bytes",
+                IntegerMember {
+                    minimum: 40,
+                    maximum: MAX_INSPECT_DEVICETREE_FILE_BYTES,
+                    default: Some(DEFAULT_INSPECT_DEVICETREE_FILE_BYTES),
+                    description: "Maximum stable artifact bytes to read (default 4 MiB)",
+                },
+            ),
+            (
+                "max_nodes",
+                IntegerMember {
+                    minimum: 1,
+                    maximum: MAX_INSPECT_DEVICETREE_NODES,
+                    default: Some(DEFAULT_INSPECT_DEVICETREE_NODES),
+                    description: "Maximum FDT nodes to examine; exceeding the budget fails without partial success",
+                },
+            ),
+            (
+                "max_properties",
+                IntegerMember {
+                    minimum: 1,
+                    maximum: MAX_INSPECT_DEVICETREE_PROPERTIES,
+                    default: Some(DEFAULT_INSPECT_DEVICETREE_PROPERTIES),
+                    description: "Maximum FDT properties and memory reservations to examine; exceeding the budget fails without partial success",
+                },
+            ),
+            (
+                "max_depth",
+                IntegerMember {
+                    minimum: 1,
+                    maximum: MAX_INSPECT_DEVICETREE_DEPTH,
+                    default: Some(DEFAULT_INSPECT_DEVICETREE_DEPTH),
+                    description: "Maximum nested FDT nodes; exceeding the budget fails without partial success",
+                },
+            ),
+        ],
+        architecture: false,
+        run: run_devicetree,
+    },
 ];
 
 fn run_elf_notes(
@@ -476,6 +528,13 @@ fn run_elf_notes(
     signal: &CancellationSignal,
 ) -> Result<Evidence, AnalysisError> {
     ElfNotesService::new(ElfNotesProvider).inspect(arguments, signal)
+}
+
+fn run_devicetree(
+    arguments: Option<&Value>,
+    signal: &CancellationSignal,
+) -> Result<Evidence, AnalysisError> {
+    DevicetreeService::new(DevicetreeProvider).inspect(arguments, signal)
 }
 
 fn run_apple_ips(

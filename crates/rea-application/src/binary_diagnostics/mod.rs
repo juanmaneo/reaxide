@@ -4,6 +4,7 @@
 
 pub mod apple_ips;
 pub mod byte_entropy;
+pub mod devicetree;
 pub mod electron_fuses;
 pub mod elf_notes;
 pub mod hardening;

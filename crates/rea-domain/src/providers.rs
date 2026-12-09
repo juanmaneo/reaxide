@@ -119,6 +119,13 @@ pub const ELECTRON_FUSES_PROVIDER: ProviderIdentity = ProviderIdentity {
     version: "1",
 };
 
+/// Portable, execution-free flattened devicetree decoding.
+pub const DEVICETREE_PROVIDER: ProviderIdentity = ProviderIdentity {
+    id: "rea-devicetree",
+    name: "REA flattened devicetree parser",
+    version: "1",
+};
+
 /// Portable, execution-free cargo-auditable Rust dependency metadata decoding.
 pub const RUST_BINARY_PROVIDER: ProviderIdentity = ProviderIdentity {
     id: "rust-auditable",

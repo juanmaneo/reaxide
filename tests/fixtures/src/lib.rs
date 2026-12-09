@@ -7,6 +7,7 @@
 //! crate, and a cycle would link two copies of `rea-native`.
 
 pub mod apple_ips;
+pub mod devicetree;
 pub mod elf_notes;
 pub mod erlang_beam;
 pub mod kernel_module;
