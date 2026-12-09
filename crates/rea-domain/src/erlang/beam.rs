@@ -89,11 +89,16 @@ impl InspectErlangBeamInput {
         );
         object.finish()?;
         match (path, max_file_bytes, max_chunks, max_atoms) {
-            (Some(path), Some(max_file_bytes), Some(max_chunks), Some(max_atoms)) => Ok(Self {
-                path,
-                max_file_bytes,
-                max_chunks,
-                max_atoms,
+            (
+                Some(admitted_path),
+                Some(admitted_max_file_bytes),
+                Some(admitted_max_chunks),
+                Some(admitted_max_atoms),
+            ) => Ok(Self {
+                path: admitted_path,
+                max_file_bytes: admitted_max_file_bytes,
+                max_chunks: admitted_max_chunks,
+                max_atoms: admitted_max_atoms,
             }),
             // `finish` reports an issue for every member that produced `None`.
             _ => Err(Vec::new()),

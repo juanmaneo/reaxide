@@ -138,9 +138,9 @@ impl InspectBinaryHardeningInput {
         );
         object.finish()?;
         match (path, max_file_bytes) {
-            (Some(path), Some(max_file_bytes)) => Ok(Self {
-                path,
-                max_file_bytes,
+            (Some(admitted_path), Some(admitted_max_file_bytes)) => Ok(Self {
+                path: admitted_path,
+                max_file_bytes: admitted_max_file_bytes,
             }),
             // `finish` reports an issue for every member that produced `None`.
             _ => Err(Vec::new()),

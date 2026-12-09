@@ -419,8 +419,8 @@ fn json_string_array(
     requirement: &str,
     admits_item: impl Fn(&str) -> bool,
 ) -> Result<Vec<String>, ConfigurationError> {
-    let refuse = |requirement: &str| {
-        let constraint = format!("{setting} {requirement}");
+    let refuse = |refusal_detail: &str| {
+        let constraint = format!("{setting} {refusal_detail}");
         ConfigurationError::new(
             constraint.clone(),
             vec![ConfigurationSettingIssue::new(setting, constraint)],

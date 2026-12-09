@@ -784,33 +784,33 @@ fn configuration_projects_settings_with_their_sources() {
 
 #[test]
 fn ghidra_selections_group_their_companion_settings() {
-    let app = config(&[
+    let project_config = config(&[
         ("REA_GHIDRA_PROJECT_PATH", PROJECT),
         ("REA_GHIDRA_PROGRAM_NAME", "Foo"),
     ]);
     assert_eq!(
-        app.ghidra_existing_project,
+        project_config.ghidra_existing_project,
         Some(GhidraProjectSelection {
             path: PROJECT.to_owned(),
             program_name: Some("Foo".to_owned()),
         })
     );
 
-    let app = config(&[
+    let compiler_config = config(&[
         ("REA_GHIDRA_LANGUAGE_ID", "x86:LE:32:default"),
         ("REA_GHIDRA_COMPILER_SPEC_ID", "borlandcpp"),
     ]);
     assert_eq!(
-        app.ghidra_language_override,
+        compiler_config.ghidra_language_override,
         Some(GhidraLanguageOverride {
             language_id: "x86:LE:32:default".to_owned(),
             compiler_spec_id: Some("borlandcpp".to_owned()),
         })
     );
 
-    let app = config(&[("REA_GHIDRA_LANGUAGE_ID", "x86:LE:32:default")]);
+    let language_only_config = config(&[("REA_GHIDRA_LANGUAGE_ID", "x86:LE:32:default")]);
     assert_eq!(
-        app.ghidra_language_override,
+        language_only_config.ghidra_language_override,
         Some(GhidraLanguageOverride {
             language_id: "x86:LE:32:default".to_owned(),
             compiler_spec_id: None,

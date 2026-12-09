@@ -17,6 +17,7 @@ use crate::errno::{ErrnoCode, is_no_follow_symlink};
 /// Bytes read past the admitted length are hashed through scratch space of
 /// this size so growth is detected without allocating beyond the budget.
 const READ_CHUNK_BYTES: usize = 65_536;
+const READ_CHUNK_BYTES_U64: u64 = 65_536;
 
 /// The exact bytes and digest of one stable read.
 #[derive(Clone, PartialEq, Eq)]
@@ -206,28 +207,40 @@ pub fn read_stable_artifact(
         let inside = count < admitted_bytes;
         let target: &mut [u8] = if inside {
             // `count < admitted_len`, which fits in `usize`.
-            let offset = count as usize;
+            let offset = usize::try_from(count).map_err(|source| {
+                io_failure(path, io::Error::new(io::ErrorKind::OutOfMemory, source))
+            })?;
             let end = admitted_len.min(offset + READ_CHUNK_BYTES);
             &mut bytes[offset..end]
         } else {
             &mut overflow
         };
-        let read = match platform::read_at(&admitted.file, target, count) {
-            Ok(read) => read,
+        let bytes_read = match platform::read_at(&admitted.file, target, count) {
+            Ok(bytes_read) => bytes_read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(io_failure(path, error)),
         };
-        if read == 0 {
+        if bytes_read == 0 {
             break;
         }
         active(signal)?;
-        count += read as u64;
+        let read_count = u64::try_from(bytes_read).map_err(|source| {
+            io_failure(path, io::Error::new(io::ErrorKind::InvalidData, source))
+        })?;
+        count = match count.checked_add(read_count) {
+            Some(next_count) => next_count,
+            None => {
+                return Err(StableReadError::GrewBeyondLimit {
+                    path: path.to_path_buf(),
+                });
+            }
+        };
         if count > maximum_bytes {
             return Err(StableReadError::GrewBeyondLimit {
                 path: path.to_path_buf(),
             });
         }
-        hasher.update(&target[..read]);
+        hasher.update(&target[..bytes_read]);
     }
     verify_unchanged(path, &admitted, count, signal)?;
     Ok(StableArtifact {
@@ -256,14 +269,19 @@ pub fn stream_stable_artifact<E>(
     let mut count: u64 = 0;
     while count < size {
         active(signal).map_err(StreamFailure::Read)?;
-        let wanted = usize::try_from((size - count).min(READ_CHUNK_BYTES as u64))
-            .unwrap_or(READ_CHUNK_BYTES);
-        let read = match platform::read_at(&admitted.file, &mut buffer[..wanted], count) {
-            Ok(read) => read,
+        let requested_bytes = (size - count).min(READ_CHUNK_BYTES_U64);
+        let wanted = usize::try_from(requested_bytes).map_err(|source| {
+            StreamFailure::Read(io_failure(
+                path,
+                io::Error::new(io::ErrorKind::OutOfMemory, source),
+            ))
+        })?;
+        let bytes_read = match platform::read_at(&admitted.file, &mut buffer[..wanted], count) {
+            Ok(bytes_read) => bytes_read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(StreamFailure::Read(io_failure(path, error))),
         };
-        if read == 0 {
+        if bytes_read == 0 {
             return Err(StreamFailure::Read(changed(
                 path,
                 ChangeStage::DuringRead,
@@ -271,10 +289,35 @@ pub fn stream_stable_artifact<E>(
             )));
         }
         active(signal).map_err(StreamFailure::Read)?;
-        let chunk = &buffer[..read];
+        let read_count = u64::try_from(bytes_read).map_err(|source| {
+            StreamFailure::Read(io_failure(
+                path,
+                io::Error::new(io::ErrorKind::InvalidData, source),
+            ))
+        })?;
+        let next_count = match count.checked_add(read_count) {
+            Some(next_count) if next_count <= size => next_count,
+            Some(_read_beyond_admitted_size) => {
+                return Err(StreamFailure::Read(changed(
+                    path,
+                    ChangeStage::DuringRead,
+                    None,
+                )));
+            }
+            None => {
+                return Err(StreamFailure::Read(io_failure(
+                    path,
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "streamed artifact byte count overflows u64",
+                    ),
+                )));
+            }
+        };
+        let chunk = &buffer[..bytes_read];
         hasher.update(chunk);
         visit(StreamEvent::Bytes(chunk)).map_err(StreamFailure::Visit)?;
-        count += read as u64;
+        count = next_count;
     }
     verify_unchanged(path, &admitted, count, signal).map_err(StreamFailure::Read)?;
     Ok(Sha256Digest::finish(hasher))
@@ -327,10 +370,10 @@ fn admit(
             resolved_path,
         });
     }
-    if let Some(maximum_bytes) = maximum_bytes.filter(|maximum| before.len() > *maximum) {
+    if let Some(size_limit) = maximum_bytes.filter(|maximum| before.len() > *maximum) {
         return Err(StableReadError::ExceedsLimit {
             path: path.to_path_buf(),
-            maximum_bytes,
+            maximum_bytes: size_limit,
         });
     }
     // A symlink swapped in after validation is a change, whichever errno the
@@ -415,9 +458,16 @@ fn validation_failure(path: &Path, stage: ChangeStage, source: io::Error) -> Sta
 
 /// Suggest a retry only when the rejected link currently resolves to a regular file.
 fn resolved_regular_file(path: &Path) -> Option<PathBuf> {
-    // A missing or unreadable target changes only the recovery hint.
-    let resolved = fs::canonicalize(path).ok()?;
-    let target = fs::symlink_metadata(&resolved).ok()?;
+    // Resolution only enriches the primary symlink error; lookup failures do not
+    // change that outcome.
+    let resolved = match fs::canonicalize(path) {
+        Ok(resolved) => resolved,
+        Err(_resolution_failure) => return None,
+    };
+    let target = match fs::symlink_metadata(&resolved) {
+        Ok(target) => target,
+        Err(_metadata_failure) => return None,
+    };
     target.file_type().is_file().then_some(resolved)
 }
 

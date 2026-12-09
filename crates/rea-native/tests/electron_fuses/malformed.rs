@@ -41,9 +41,9 @@ fn unknown_container_and_big_endian_macho_are_unsupported_targets() {
 
     let mut big_endian = vec![0; 32];
     big_endian[..4].copy_from_slice(&[0xfe, 0xed, 0xfa, 0xcf]);
-    let error = inspect(&big_endian).unwrap_err();
+    let unsupported_error = inspect(&big_endian).unwrap_err();
     assert!(matches!(
-        error.kind(),
+        unsupported_error.kind(),
         AnalysisErrorKind::UnsupportedTarget(_)
     ));
 }
@@ -52,9 +52,11 @@ fn unknown_container_and_big_endian_macho_are_unsupported_targets() {
 fn truncated_thin_macho_and_invalid_universal_slice_headers_are_malformed() {
     let mut truncated = vec![0; 12];
     truncated[..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
-    let error = inspect(&truncated).unwrap_err();
-    assert!(matches!(error.kind(), AnalysisErrorKind::Input(input)
-        if input.issues.iter().any(|issue| issue.reason == InputIssueReason::InvalidFormat)));
+    let truncated_error = inspect(&truncated).unwrap_err();
+    assert!(
+        matches!(truncated_error.kind(), AnalysisErrorKind::Input(input)
+        if input.issues.iter().any(|issue| issue.reason == InputIssueReason::InvalidFormat))
+    );
 
     let mut universal = vec![0; 64];
     universal[..4].copy_from_slice(&[0xca, 0xfe, 0xba, 0xbe]);
@@ -64,9 +66,11 @@ fn truncated_thin_macho_and_invalid_universal_slice_headers_are_malformed() {
     universal[16..20].copy_from_slice(&32_u32.to_be_bytes());
     universal[20..24].copy_from_slice(&32_u32.to_be_bytes());
     universal[24..28].copy_from_slice(&2_u32.to_be_bytes());
-    let error = inspect(&universal).unwrap_err();
-    assert!(matches!(error.kind(), AnalysisErrorKind::Input(input)
-        if input.issues.iter().any(|issue| issue.reason == InputIssueReason::InvalidFormat)));
+    let universal_error = inspect(&universal).unwrap_err();
+    assert!(
+        matches!(universal_error.kind(), AnalysisErrorKind::Input(input)
+        if input.issues.iter().any(|issue| issue.reason == InputIssueReason::InvalidFormat))
+    );
 }
 
 #[test]
@@ -76,9 +80,9 @@ fn sentinel_limit_is_a_resource_refusal_and_cancellation_is_preserved() {
         image.extend_from_slice(ELECTRON_FUSE_SENTINEL);
         image.extend_from_slice(&[1, 0]);
     }
-    let error = inspect(&image).unwrap_err();
+    let limit_error = inspect(&image).unwrap_err();
     assert!(matches!(
-        error.kind(),
+        limit_error.kind(),
         AnalysisErrorKind::ResourceConstraint(_)
     ));
 
@@ -87,11 +91,14 @@ fn sentinel_limit_is_a_resource_refusal_and_cancellation_is_preserved() {
     fs::write(&path, elf_header()).unwrap();
     let signal = CancellationSignal::new();
     signal.cancel();
-    let error = ElectronFuseProvider
+    let cancellation_error = ElectronFuseProvider
         .inspect(
             &InspectElectronFusesInput::new(path.to_string_lossy()),
             &signal,
         )
         .unwrap_err();
-    assert!(matches!(error.kind(), AnalysisErrorKind::Cancelled(_)));
+    assert!(matches!(
+        cancellation_error.kind(),
+        AnalysisErrorKind::Cancelled(_)
+    ));
 }

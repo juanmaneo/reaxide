@@ -44,13 +44,13 @@ impl AnalysisError {
     pub fn user_message(&self, lifetime: CallerLifetime) -> String {
         let error = self.resolved();
         let outcome = error.outcome_user_message();
-        let continuing = error
+        let continuing_message = error
             .0
             .continuing_caller_guidance
             .as_ref()
             .and_then(|guidance| guidance.user_message.as_deref());
-        match (lifetime, continuing) {
-            (CallerLifetime::Continuing, Some(continuing)) => format!("{outcome} {continuing}"),
+        match (lifetime, continuing_message) {
+            (CallerLifetime::Continuing, Some(message)) => format!("{outcome} {message}"),
             _ => outcome,
         }
     }
@@ -311,7 +311,7 @@ fn timeout_remediation(error: &TimeoutError) -> String {
 }
 
 fn artifact_message(error: &ArtifactOperationError) -> String {
-    let details = error.integrity.as_ref();
+    let integrity_details = error.integrity.as_ref();
     match error.reason {
         ArtifactOperationReason::Cancelled => {
             "Artifact operation was cancelled. Start it again when ready.".to_owned()
@@ -324,7 +324,7 @@ fn artifact_message(error: &ArtifactOperationError) -> String {
             "Artifact contains a conflicting internal path. Inspect the reported path before retrying."
                 .to_owned()
         }),
-        ArtifactOperationReason::Unavailable => match details {
+        ArtifactOperationReason::Unavailable => match integrity_details {
             Some(details) if details.unpacked => format!(
                 "ASAR unpacked companion bytes are unavailable for {}. Select the archive in place with its .unpacked directory beside it, then retry.",
                 details.logical_path
@@ -333,10 +333,10 @@ fn artifact_message(error: &ArtifactOperationError) -> String {
                 .to_owned(),
         },
         ArtifactOperationReason::Integrity
-            if details.is_some()
+            if integrity_details.is_some()
                 && INTEGRITY_POLICY_OPERATIONS.contains(&error.operation.as_str()) =>
         {
-            let unpacked_companion = details.is_some_and(|details| {
+            let unpacked_companion = integrity_details.is_some_and(|details| {
                 details.unpacked
                     && matches!(
                         details.digest,
@@ -346,7 +346,7 @@ fn artifact_message(error: &ArtifactOperationError) -> String {
                         }
                     )
             });
-            let lead = match details {
+            let lead = match integrity_details {
                 Some(details) if unpacked_companion => format!(
                     "Declared ASAR integrity for unpacked entry {} contradicts its companion file; packaging tools commonly sign or strip unpacked native binaries after writing the archive.",
                     details.logical_path

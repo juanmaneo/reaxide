@@ -1,10 +1,10 @@
 //! Compatibility checks against pefile's section-bounded reads.
 
-use super::super::hardening::PeImage;
+use super::super::hardening::{PeHardeningFailure, PeImage};
 
 pub(super) struct PefileReadCompatibility {
     sections: Vec<CompatSection>,
-    file_bytes: u64,
+    file_bytes: u128,
     layout_agrees: bool,
 }
 
@@ -19,7 +19,7 @@ struct CompatSection {
 }
 
 impl PefileReadCompatibility {
-    pub(super) fn new(image: &PeImage<'_>) -> Self {
+    pub(super) fn new(image: &PeImage<'_>) -> Result<Self, PeHardeningFailure> {
         let mut sections: Vec<_> = image
             .sections
             .iter()
@@ -33,7 +33,9 @@ impl PefileReadCompatibility {
             })
             .collect();
         sections.sort_by_key(|section| section.virtual_address);
-        let file_bytes = image.bytes.len() as u64;
+        let file_bytes = u128::try_from(image.bytes.len()).map_err(|_| {
+            PeHardeningFailure::Malformed("PE image size exceeds the supported range".to_owned())
+        })?;
         let alignment = if image.section_alignment < 0x1000 {
             image.file_alignment
         } else {
@@ -50,8 +52,8 @@ impl PefileReadCompatibility {
                 && section.raw_offset == 0
                 && section.characteristics == 0;
             let raw_end = u64::from(section.raw_offset) + u64::from(section.raw_size);
-            let warnings = usize::from(raw_end > file_bytes)
-                + usize::from((u64::from(section.raw_offset) / 512) * 512 > file_bytes)
+            let warnings = usize::from(u128::from(raw_end) > file_bytes)
+                + usize::from(u128::from((u64::from(section.raw_offset) / 512) * 512) > file_bytes)
                 + usize::from(section.virtual_size > 0x1000_0000)
                 + usize::from(section.virtual_address > 0x1000_0000)
                 + usize::from(
@@ -67,11 +69,11 @@ impl PefileReadCompatibility {
             }
             previous_end = start + u64::from(section.raw_size.max(section.virtual_size));
         }
-        Self {
+        Ok(Self {
             sections,
             file_bytes,
             layout_agrees,
-        }
+        })
     }
 
     pub(super) fn compatible(&self, rva: u32, size: usize, offset: usize) -> bool {
@@ -88,25 +90,39 @@ impl PefileReadCompatibility {
                 high = middle;
             }
         }
+        let rva_offset = match usize::try_from(rva) {
+            Ok(rva_offset) => rva_offset,
+            Err(_) => return false,
+        };
         let Some(section) = low
             .checked_sub(1)
-            .and_then(|index| self.sections.get(index))
+            .and_then(|section_index| self.sections.get(section_index))
         else {
-            return offset == rva as usize;
+            return offset == rva_offset;
         };
         let start = u64::from(section.virtual_address);
         let end = start + u64::from(section.raw_size.max(section.virtual_size));
         if u64::from(rva) >= end {
-            return offset == rva as usize;
+            return offset == rva_offset;
         }
         let relative = u64::from(rva) - start;
         let expected = u64::from(section.raw_offset) + relative;
-        let raw_remaining = i64::from(section.raw_size) - relative as i64;
-        u64::try_from(offset).ok() == Some(expected)
-            && i64::try_from(size).is_ok_and(|size| size <= raw_remaining)
-            && u64::try_from(offset)
-                .ok()
-                .and_then(|offset| offset.checked_add(size as u64))
-                .is_some_and(|end| end <= self.file_bytes)
+        let Some(raw_remaining) = u64::from(section.raw_size).checked_sub(relative) else {
+            return false;
+        };
+        let file_offset = match u64::try_from(offset) {
+            Ok(file_offset) => file_offset,
+            Err(_) => return false,
+        };
+        let read_size = match u64::try_from(size) {
+            Ok(read_size) => read_size,
+            Err(_) => return false,
+        };
+        let Some(file_end) = file_offset.checked_add(read_size) else {
+            return false;
+        };
+        file_offset == expected
+            && read_size <= raw_remaining
+            && u128::from(file_end) <= self.file_bytes
     }
 }

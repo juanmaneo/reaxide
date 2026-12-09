@@ -114,8 +114,8 @@ pub fn parse_macho_go_build_info(bytes: &[u8]) -> Result<Option<GoBuildInfo>, Go
         }
     }
 
-    let search = if let Some(named) = named {
-        vec![named]
+    let search = if let Some(named_range) = named {
+        vec![named_range]
     } else {
         let mut selected: Option<GoSearchRange> = None;
         for segment in &segments {
@@ -244,7 +244,7 @@ fn read_segments(bytes: &[u8], header: Header) -> Result<Vec<Segment>, GoBuildIn
 fn read_segment(
     command: &[u8],
     header: Header,
-    image_size: usize,
+    input_image_size: usize,
 ) -> Result<Segment, GoBuildInfoFailure> {
     let (base_size, section_size) = if header.wide { (72, 80) } else { (56, 68) };
     if command.len() < base_size {
@@ -294,9 +294,9 @@ fn read_segment(
     let file_end = file_offset
         .checked_add(file_size)
         .ok_or_else(|| malformed("Mach-O segment file range overflows"))?;
-    let image_size = u64::try_from(image_size)
+    let image_size_u64 = u64::try_from(input_image_size)
         .map_err(|_| malformed("Mach-O file size cannot be represented"))?;
-    if file_size != 0 && file_end > image_size {
+    if file_size != 0 && file_end > image_size_u64 {
         return Err(malformed("Mach-O segment range is outside the file"));
     }
     let mapping = if unmapped || file_size == 0 || name_is(&name, b"__PAGEZERO") {
@@ -314,7 +314,7 @@ fn read_segment(
         let raw = &command[offset..offset + section_size];
         let mut section_name = [0_u8; 16];
         section_name.copy_from_slice(&raw[..16]);
-        let (section_address, section_size_bytes, file_offset, flags) = if header.wide {
+        let (section_address, section_size_bytes, section_file_offset, flags) = if header.wide {
             (
                 read_u64(raw, 32, header.little)?,
                 read_u64(raw, 40, header.little)?,
@@ -333,7 +333,7 @@ fn read_segment(
             name: section_name,
             address: section_address,
             size: section_size_bytes,
-            offset: file_offset,
+            offset: section_file_offset,
             kind: flags,
         });
     }

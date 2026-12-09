@@ -40,8 +40,10 @@ fn until_nul(bytes: &[u8]) -> &[u8] {
         .unwrap_or(bytes)
 }
 
-fn as_u64(value: usize) -> u64 {
-    u64::try_from(value).unwrap_or(u64::MAX)
+fn exact_u64(value: usize) -> Result<u64, ElfNotesFailure> {
+    u64::try_from(value).map_err(|_| {
+        ElfNotesFailure::malformed("ELF note descriptor value exceeds exact host precision")
+    })
 }
 
 /// One descriptor and its file range.
@@ -85,7 +87,10 @@ pub(crate) fn decode_gnu(
     };
     match note_type {
         NT_GNU_BUILD_ID if !bytes.is_empty() => {
-            text.charge_text(as_u64(bytes.len()).saturating_mul(2))?;
+            let text_bytes = exact_u64(bytes.len())?.checked_mul(2).ok_or_else(|| {
+                ElfNotesFailure::malformed("ELF GNU build-id text length overflows")
+            })?;
+            text.charge_text(text_bytes)?;
             gnu.build_id_hex = Some(HexBytes(bytes.to_vec()));
         }
         NT_GNU_ABI_TAG if bytes.len() == 16 => {
@@ -106,7 +111,7 @@ pub(crate) fn decode_gnu(
             let end = match text.gold_scans.get(&descriptor.range()) {
                 Some(&end) => end,
                 None => {
-                    text.charge(as_u64(bytes.len()), Counter::Scanned)?;
+                    text.charge(exact_u64(bytes.len())?, Counter::Scanned)?;
                     let end = bytes
                         .iter()
                         .rposition(|&byte| byte != 0)
@@ -115,8 +120,11 @@ pub(crate) fn decode_gnu(
                     end
                 }
             };
-            text.charge_text(as_u64(end))?;
-            gnu.gold_version = Some(latin1(bytes.get(..end).unwrap_or_default()));
+            text.charge_text(exact_u64(end)?)?;
+            let version_bytes = bytes.get(..end).ok_or_else(|| {
+                ElfNotesFailure::malformed("ELF GNU gold version range is invalid")
+            })?;
+            gnu.gold_version = Some(latin1(version_bytes));
         }
         _ => {}
     }
@@ -200,11 +208,15 @@ fn decode_prpsinfo(
     };
     let fname_at = if wide { 40 } else { 28 };
     let psargs_at = if wide { 56 } else { 44 };
-    let field = |at: usize, len: usize| until_nul(bytes.get(at..at + len).unwrap_or_default());
-    let filename = field(fname_at, 16);
-    text.charge_text(as_u64(filename.len()))?;
-    let psargs = field(psargs_at, 80);
-    text.charge_text(as_u64(psargs.len()))?;
+    let field = |at: usize, len: usize| bytes.get(at..at + len).map(until_nul);
+    let Some(filename) = field(fname_at, 16) else {
+        return Ok(None);
+    };
+    text.charge_text(exact_u64(filename.len())?)?;
+    let Some(psargs) = field(psargs_at, 80) else {
+        return Ok(None);
+    };
+    text.charge_text(exact_u64(psargs.len())?)?;
     Ok(Some(CorePrpsinfo {
         state: u32::from(state),
         pid,
@@ -220,16 +232,26 @@ fn decode_prpsinfo(
 
 /// Total path bytes for `count` NUL-terminated strings starting at `start`,
 /// or `None` when a string is missing or unterminated.
-fn scan_file_paths(bytes: &[u8], start: usize, count: u64) -> Option<u64> {
+fn scan_file_paths(bytes: &[u8], start: usize, count: u64) -> Result<Option<u64>, ElfNotesFailure> {
     let mut position = start;
     let mut total = 0u64;
     for _ in 0..count {
-        let rest = bytes.get(position..).filter(|rest| !rest.is_empty())?;
-        let length = rest.iter().position(|&byte| byte == 0)?;
-        total += as_u64(length);
-        position += length + 1;
+        let Some(rest) = bytes.get(position..).filter(|rest| !rest.is_empty()) else {
+            return Ok(None);
+        };
+        let Some(length) = rest.iter().position(|&byte| byte == 0) else {
+            return Ok(None);
+        };
+        let length_u64 = exact_u64(length)?;
+        total = total
+            .checked_add(length_u64)
+            .ok_or_else(|| ElfNotesFailure::malformed("ELF NT_FILE path byte count overflows"))?;
+        position = position
+            .checked_add(length)
+            .and_then(|end| end.checked_add(1))
+            .ok_or_else(|| ElfNotesFailure::malformed("ELF NT_FILE path offset overflows"))?;
     }
-    Some(total)
+    Ok(Some(total))
 }
 
 /// Linux `NT_FILE`: count, page size, `count` (start, end, offset) triples,
@@ -248,41 +270,67 @@ fn decode_file(
     let (Some(count), Some(page_size)) = (read(0), read(word_bytes)) else {
         return Ok(None);
     };
-    let (Ok(count32), Ok(page_size)) = (u32::try_from(count), u32::try_from(page_size)) else {
-        return Ok(None);
-    };
-    if page_size == 0 {
+    if count > u64::from(u32::MAX) || page_size > u64::from(u32::MAX) {
         return Ok(None);
     }
-    let entry_bytes = as_u64(word_bytes * 3);
-    let needed = as_u64(header_bytes) + count * entry_bytes;
-    if as_u64(bytes.len()) < needed {
+    let count32 = u32::try_from(count).map_err(|_| {
+        ElfNotesFailure::malformed("ELF NT_FILE mapping count exceeds 32-bit precision")
+    })?;
+    let page_size32 = u32::try_from(page_size).map_err(|_| {
+        ElfNotesFailure::malformed("ELF NT_FILE page size exceeds 32-bit precision")
+    })?;
+    if page_size32 == 0 {
         return Ok(None);
     }
-    // `needed` fits: it is at most the descriptor length.
-    let table_bytes = usize::try_from(needed).unwrap_or(usize::MAX);
-    let row_bytes = count * if wide { 54 } else { 30 };
+    let entry_bytes = exact_u64(word_bytes * 3)?;
+    let table_entries_u64 = count
+        .checked_mul(entry_bytes)
+        .ok_or_else(|| ElfNotesFailure::malformed("ELF NT_FILE mapping table size overflows"))?;
+    let header_bytes_u64 = exact_u64(header_bytes)?;
+    let table_bytes_u64 = header_bytes_u64
+        .checked_add(table_entries_u64)
+        .ok_or_else(|| ElfNotesFailure::malformed("ELF NT_FILE mapping table size overflows"))?;
+    if exact_u64(bytes.len())? < table_bytes_u64 {
+        return Ok(None);
+    }
+    let table_bytes = usize::try_from(table_bytes_u64)
+        .map_err(|_| ElfNotesFailure::malformed("ELF NT_FILE table size exceeds host precision"))?;
+    let count_usize = usize::try_from(count).map_err(|_| {
+        ElfNotesFailure::malformed("ELF NT_FILE mapping count exceeds host precision")
+    })?;
+    let row_width = if wide { 54_u64 } else { 30_u64 };
+    let row_bytes = count
+        .checked_mul(row_width)
+        .ok_or_else(|| ElfNotesFailure::malformed("ELF NT_FILE row text length overflows"))?;
     if row_bytes > text.remaining_text() {
         return Err(text.exceeded());
     }
     let range = descriptor.range();
-    let path_bytes = match text.file_scans.get(&range) {
+    let scanned_path_bytes = match text.file_scans.get(&range) {
         Some(&scan) => scan,
         None => {
-            text.charge(as_u64(bytes.len() - table_bytes), Counter::Scanned)?;
-            let scan = scan_file_paths(bytes, table_bytes, count);
+            text.charge(exact_u64(bytes.len() - table_bytes)?, Counter::Scanned)?;
+            let scan = scan_file_paths(bytes, table_bytes, count)?;
             text.file_scans.insert(range, scan);
             scan
         }
     };
-    let Some(path_bytes) = path_bytes else {
+    let Some(path_byte_count) = scanned_path_bytes else {
         return Ok(None);
     };
-    text.charge_text(row_bytes + path_bytes * 3)?;
+    let path_text_bytes = path_byte_count
+        .checked_mul(3)
+        .ok_or_else(|| ElfNotesFailure::malformed("ELF NT_FILE path text length overflows"))?;
+    let total_text_bytes = row_bytes
+        .checked_add(path_text_bytes)
+        .ok_or_else(|| ElfNotesFailure::malformed("ELF NT_FILE text length overflows"))?;
+    text.charge_text(total_text_bytes)?;
 
-    let mut mappings = Vec::with_capacity(usize::try_from(count).unwrap_or_default());
-    let mut paths = bytes.get(table_bytes..).unwrap_or_default();
-    for index in 0..usize::try_from(count).unwrap_or_default() {
+    let mut mappings = Vec::with_capacity(count_usize);
+    let Some(mut paths) = bytes.get(table_bytes..) else {
+        return Ok(None);
+    };
+    for index in 0..count_usize {
         let at = header_bytes + index * word_bytes * 3;
         let (Some(start), Some(end), Some(offset)) =
             (read(at), read(at + word_bytes), read(at + 2 * word_bytes))
@@ -290,7 +338,13 @@ fn decode_file(
             return Ok(None);
         };
         let path = until_nul(paths);
-        paths = paths.get(path.len() + 1..).unwrap_or_default();
+        let Some(next_path_offset) = path.len().checked_add(1) else {
+            return Ok(None);
+        };
+        let Some(remaining_paths) = paths.get(next_path_offset..) else {
+            return Ok(None);
+        };
+        paths = remaining_paths;
         mappings.push(CoreFileMapping {
             start_address: HexWord(start),
             end_address: HexWord(end),
@@ -301,7 +355,7 @@ fn decode_file(
     }
     Ok(Some(CoreFile {
         count: count32,
-        page_size,
+        page_size: page_size32,
         mappings,
     }))
 }
@@ -381,24 +435,30 @@ fn decode_auxv(
         return Ok(None);
     }
     let range = descriptor.range();
-    let terminator = match text.auxv_scans.get(&range) {
+    let terminator_index = match text.auxv_scans.get(&range) {
         Some(&scan) => scan,
         None => {
-            text.charge(as_u64(bytes.len()), Counter::Scanned)?;
+            text.charge(exact_u64(bytes.len())?, Counter::Scanned)?;
             let scan = scan_auxv(bytes, endian, class);
             text.auxv_scans.insert(range, scan);
             scan
         }
     };
-    let Some(terminator) = terminator else {
+    let Some(terminator) = terminator_index else {
         return Ok(None);
     };
-    text.charge_text(as_u64(terminator) * if wide { 38 } else { 30 })?;
+    let entry_text_bytes = exact_u64(terminator)?
+        .checked_mul(if wide { 38 } else { 30 })
+        .ok_or_else(|| ElfNotesFailure::malformed("ELF AUXV text length overflows"))?;
+    text.charge_text(entry_text_bytes)?;
     let entries = bytes
         .chunks_exact(pair_bytes)
         .take(terminator)
         .map(|pair| {
-            let entry_type = u32::try_from(endian.word(class, pair, 0)?).ok()?;
+            let entry_type = match u32::try_from(endian.word(class, pair, 0)?) {
+                Ok(entry_type) => entry_type,
+                Err(_) => return None,
+            };
             Some(CoreAuxvEntry {
                 entry_type,
                 type_name: auxv_type_name(entry_type).map(str::to_owned),

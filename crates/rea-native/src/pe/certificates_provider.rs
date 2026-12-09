@@ -56,8 +56,15 @@ impl PeCertificatesProvider {
                     file_size_failure(message, input)
                 })
             })?;
-        // The stable reader honors this 512 MiB cap, which fits in the artifact's u32 size field.
-        let bytes = snapshot.bytes.len() as u32;
+        let bytes = u32::try_from(snapshot.bytes.len()).map_err(|_| {
+            file_size_failure(
+                format!(
+                    "Selected artifact exceeds {} bytes: {}",
+                    input.max_file_bytes, input.path
+                ),
+                input,
+            )
+        })?;
         let artifact = InspectedArtifact {
             path: input.path.clone(),
             sha256: snapshot.sha256,

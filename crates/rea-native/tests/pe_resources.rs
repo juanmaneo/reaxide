@@ -22,9 +22,9 @@ fn fixture_path(directory: &TempDir, bytes: &[u8]) -> String {
     path.to_string_lossy().into_owned()
 }
 
-fn resource_constraint(error: &AnalysisError) -> &ResourceConstraintError {
-    match error.kind() {
-        AnalysisErrorKind::ResourceConstraint(error) => error,
+fn resource_constraint(analysis_error: &AnalysisError) -> &ResourceConstraintError {
+    match analysis_error.kind() {
+        AnalysisErrorKind::ResourceConstraint(constraint) => constraint,
         other => panic!("expected a resource constraint, received {other:?}"),
     }
 }
@@ -34,11 +34,11 @@ fn limit(
     max_file_bytes: Option<u64>,
     max_entries: Option<u64>,
 ) {
-    if let Some(max_file_bytes) = max_file_bytes {
-        input.max_file_bytes = max_file_bytes;
+    if let Some(file_byte_limit) = max_file_bytes {
+        input.max_file_bytes = file_byte_limit;
     }
-    if let Some(max_entries) = max_entries {
-        input.max_entries = max_entries;
+    if let Some(entry_limit) = max_entries {
+        input.max_entries = entry_limit;
     }
 }
 
@@ -56,7 +56,10 @@ fn reads_once_and_returns_the_stable_artifact_identity() {
     assert_eq!(PeResourcesProvider::IDENTITY.id, "rea-pe-resources");
     assert_eq!(report.artifact.path, path);
     assert_eq!(report.artifact.sha256, Sha256Digest::of(&bytes));
-    assert_eq!(report.artifact.bytes as usize, bytes.len());
+    assert_eq!(
+        usize::try_from(report.artifact.bytes).expect("fixture artifact size fits usize"),
+        bytes.len()
+    );
     assert_eq!(report.format, "pe32-plus");
     assert_eq!(report.coverage.examined_entries, 12);
 }
@@ -64,10 +67,10 @@ fn reads_once_and_returns_the_stable_artifact_identity() {
 #[test]
 fn maps_malformed_and_unsupported_images_to_typed_analysis_errors() {
     let directory = TempDir::new().expect("temporary directory");
-    let path = fixture_path(&directory, b"not a PE image");
+    let malformed_path = fixture_path(&directory, b"not a PE image");
     let malformed = PeResourcesProvider
         .inspect(
-            &InspectPeResourcesInput::new(&path),
+            &InspectPeResourcesInput::new(&malformed_path),
             &CancellationSignal::new(),
         )
         .expect_err("malformed image is rejected");
@@ -75,10 +78,10 @@ fn maps_malformed_and_unsupported_images_to_typed_analysis_errors() {
 
     let mut bytes = pe_resource_fixture(false, None).bytes;
     bytes[0x98..0x9a].copy_from_slice(&0x0107u16.to_le_bytes());
-    let path = fixture_path(&directory, &bytes);
+    let unsupported_path = fixture_path(&directory, &bytes);
     let unsupported = PeResourcesProvider
         .inspect(
-            &InspectPeResourcesInput::new(&path),
+            &InspectPeResourcesInput::new(&unsupported_path),
             &CancellationSignal::new(),
         )
         .expect_err("unsupported optional header is rejected");
@@ -109,32 +112,36 @@ fn reports_file_size_and_entry_budgets_with_their_typed_resource_kinds() {
     let fixture = pe_resource_fixture(false, None);
     let path = fixture_path(&directory, &fixture.bytes);
 
-    let mut input = InspectPeResourcesInput::new(&path);
-    limit(&mut input, Some(64), None);
-    let error = PeResourcesProvider
-        .inspect(&input, &CancellationSignal::new())
+    let mut file_size_input = InspectPeResourcesInput::new(&path);
+    limit(&mut file_size_input, Some(64), None);
+    let file_size_error = PeResourcesProvider
+        .inspect(&file_size_input, &CancellationSignal::new())
         .expect_err("the stable read exceeds the selected byte budget");
-    let constraint = resource_constraint(&error);
-    assert_eq!(constraint.resource, ResourceKind::FileSize);
+    let file_size_constraint = resource_constraint(&file_size_error);
+    assert_eq!(file_size_constraint.resource, ResourceKind::FileSize);
     assert_eq!(
-        constraint
+        file_size_constraint
             .reported_limits
             .as_ref()
             .and_then(|limits| limits.get("max_file_bytes")),
         Some(&Value::from(64))
     );
 
-    let mut input = InspectPeResourcesInput::new(&path);
-    limit(&mut input, None, Some(1));
-    let error = PeResourcesProvider
-        .inspect(&input, &CancellationSignal::new())
+    let mut entry_budget_input = InspectPeResourcesInput::new(&path);
+    limit(&mut entry_budget_input, None, Some(1));
+    let entry_budget_error = PeResourcesProvider
+        .inspect(&entry_budget_input, &CancellationSignal::new())
         .expect_err("the tree exceeds the selected entry budget");
-    let constraint = resource_constraint(&error);
-    assert_eq!(constraint.resource, ResourceKind::Capacity);
-    assert!(constraint.reason.contains("entry budget exceeded"));
-    assert_eq!(constraint.recovery.retryable(), Some(false));
+    let entry_budget_constraint = resource_constraint(&entry_budget_error);
+    assert_eq!(entry_budget_constraint.resource, ResourceKind::Capacity);
     assert!(
-        constraint
+        entry_budget_constraint
+            .reason
+            .contains("entry budget exceeded")
+    );
+    assert_eq!(entry_budget_constraint.recovery.retryable(), Some(false));
+    assert!(
+        entry_budget_constraint
             .recovery
             .remediation_action()
             .unwrap()

@@ -56,11 +56,11 @@ impl Run {
     }
 }
 
-fn rea(arguments: &[&str], cwd: Option<&Path>) -> Run {
+fn rea(arguments: &[&str], working_directory: Option<&Path>) -> Run {
     let mut command = Command::new(env!("CARGO_BIN_EXE_rea"));
     command.args(arguments);
-    if let Some(cwd) = cwd {
-        command.current_dir(cwd);
+    if let Some(directory_path) = working_directory {
+        command.current_dir(directory_path);
     }
     Run {
         output: command.output().unwrap(),

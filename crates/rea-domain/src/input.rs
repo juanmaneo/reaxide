@@ -145,7 +145,14 @@ impl<'a> InputObject<'a> {
             return None;
         } else {
             // JSON numbers outside the integer types arrive as `f64`.
-            let float = number.as_f64().unwrap_or(f64::NAN);
+            let float = match number.as_f64() {
+                Some(float) => float,
+                None => {
+                    self.issues
+                        .push(type_issue([key], InputIssueReason::InvalidType, "int"));
+                    return None;
+                }
+            };
             if !float.is_finite() || float.fract() != 0.0 {
                 self.issues
                     .push(type_issue([key], InputIssueReason::InvalidType, "int"));
@@ -155,12 +162,13 @@ impl<'a> InputObject<'a> {
                 self.issues.push(below());
                 return None;
             }
-            if float > maximum as f64 {
-                self.issues.push(above());
-                return None;
+            match integral_float_to_u64(float) {
+                Some(value) => value,
+                None => {
+                    self.issues.push(above());
+                    return None;
+                }
             }
-            // Integral, non-negative, and at most `maximum`.
-            float as u64
         };
         if value < minimum {
             self.issues.push(below());
@@ -193,6 +201,46 @@ impl<'a> InputObject<'a> {
             Ok(())
         } else {
             Err(self.issues)
+        }
+    }
+}
+
+fn integral_float_to_u64(value: f64) -> Option<u64> {
+    if !value.is_finite() || value < 0.0 || value.fract() != 0.0 {
+        return None;
+    }
+    if value == 0.0 {
+        return Some(0);
+    }
+
+    // Decode the significand and exponent so out-of-range doubles are rejected
+    // instead of saturating through a float-to-integer cast.
+    let bits = value.to_bits();
+    let exponent_bits = (bits >> 52) & 0x7ff;
+    if exponent_bits < 1023 {
+        return None;
+    }
+    let unbiased_exponent = exponent_bits - 1023;
+    if unbiased_exponent > 63 {
+        return None;
+    }
+    let shift_exponent = match u32::try_from(unbiased_exponent) {
+        Ok(shift_exponent) => shift_exponent,
+        Err(_out_of_range) => return None,
+    };
+    let significand = (1_u64 << 52) | (bits & ((1_u64 << 52) - 1));
+    if shift_exponent >= 52 {
+        let shift = shift_exponent - 52;
+        let multiplier = 1_u64.checked_shl(shift)?;
+        significand.checked_mul(multiplier)
+    } else {
+        let shift = 52 - shift_exponent;
+        let divisor = 1_u64.checked_shl(shift)?;
+        let remainder_mask = divisor - 1;
+        if significand & remainder_mask == 0 {
+            Some(significand >> shift)
+        } else {
+            None
         }
     }
 }

@@ -73,6 +73,9 @@ pub(super) fn read_dynamic<'a>(
     let offset = exact(u128::from(program.header.offset), "PT_DYNAMIC offset")?;
     let size = exact(u128::from(program.header.file_size), "PT_DYNAMIC size")?;
     let width = class.dynamic_entry_bytes();
+    let width_u64 = u64::try_from(width).map_err(|_| {
+        ElfHardeningFailure::malformed("ELF dynamic entry width exceeds exact host precision")
+    })?;
     if !size.is_multiple_of(width) {
         return Err(ElfHardeningFailure::malformed(
             "ELF PT_DYNAMIC size is not a whole number of entries",
@@ -118,10 +121,10 @@ pub(super) fn read_dynamic<'a>(
         let relative = index.checked_mul(width).ok_or_else(|| {
             ElfHardeningFailure::malformed("PT_DYNAMIC offset exceeds exact host precision")
         })?;
-        let entry_offset = offset.checked_add(relative).ok_or_else(|| {
+        let entry_offset_usize = offset.checked_add(relative).ok_or_else(|| {
             ElfHardeningFailure::malformed("PT_DYNAMIC offset exceeds exact host precision")
         })?;
-        let entry_offset = u64::try_from(entry_offset).map_err(|_| {
+        let entry_offset = u64::try_from(entry_offset_usize).map_err(|_| {
             ElfHardeningFailure::malformed("PT_DYNAMIC offset exceeds exact host precision")
         })?;
         entries.insert(
@@ -129,7 +132,7 @@ pub(super) fn read_dynamic<'a>(
             DynamicEntry {
                 value: parsed.value,
                 offset: entry_offset,
-                bytes: width as u64,
+                bytes: width_u64,
             },
         );
     }
@@ -139,14 +142,14 @@ pub(super) fn read_dynamic<'a>(
         ));
     }
 
-    let strtab = entries.get(&DT_STRTAB);
-    let strsz = entries.get(&DT_STRSZ);
-    if strtab.is_some() != strsz.is_some() {
+    let strtab_entry = entries.get(&DT_STRTAB);
+    let strsz_entry = entries.get(&DT_STRSZ);
+    if strtab_entry.is_some() != strsz_entry.is_some() {
         return Err(ElfHardeningFailure::malformed(
             "ELF dynamic string table is missing DT_STRTAB or DT_STRSZ",
         ));
     }
-    let (strings, string_file_offset) = match (strtab, strsz) {
+    let (strings, string_file_offset) = match (strtab_entry, strsz_entry) {
         (Some(strtab), Some(strsz)) => {
             let string_size = exact(u128::from(strsz.value), "DT_STRSZ")?;
             let mapping = map_virtual_address(loads, strtab.value, strsz.value)?;

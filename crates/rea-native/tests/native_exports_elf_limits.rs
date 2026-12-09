@@ -23,8 +23,16 @@ fn push_section(image: &mut Vec<u8>, kind: u32, offset: usize, size: usize, link
     image.extend_from_slice(&kind.to_le_bytes());
     image.extend_from_slice(&0u64.to_le_bytes());
     image.extend_from_slice(&0u64.to_le_bytes());
-    image.extend_from_slice(&(offset as u64).to_le_bytes());
-    image.extend_from_slice(&(size as u64).to_le_bytes());
+    image.extend_from_slice(
+        &u64::try_from(offset)
+            .expect("fixture section offset fits ELF64")
+            .to_le_bytes(),
+    );
+    image.extend_from_slice(
+        &u64::try_from(size)
+            .expect("fixture section size fits ELF64")
+            .to_le_bytes(),
+    );
     image.extend_from_slice(&link.to_le_bytes());
     image.extend_from_slice(&0u32.to_le_bytes());
     image.extend_from_slice(&0u64.to_le_bytes());
@@ -43,10 +51,19 @@ fn elf_with_dynsym(dynsym: &[u8], strings: &[u8]) -> Vec<u8> {
     image[16..18].copy_from_slice(&3u16.to_le_bytes());
     image[18..20].copy_from_slice(&62u16.to_le_bytes());
     image[20..24].copy_from_slice(&1u32.to_le_bytes());
-    image[40..48].copy_from_slice(&(sections_at as u64).to_le_bytes());
+    image[40..48].copy_from_slice(
+        &u64::try_from(sections_at)
+            .expect("fixture section table offset fits ELF64")
+            .to_le_bytes(),
+    );
     image[52..54].copy_from_slice(&64u16.to_le_bytes());
     image[54..56].copy_from_slice(&56u16.to_le_bytes());
-    image[58..62].copy_from_slice(&[SECTION_BYTES as u8, 0, 3, 0]);
+    image[58..62].copy_from_slice(&[
+        u8::try_from(SECTION_BYTES).expect("fixture section size fits ELF header"),
+        0,
+        3,
+        0,
+    ]);
     image.extend_from_slice(dynsym);
     image.extend_from_slice(strings);
     push_section(&mut image, 0, 0, 0, 0, 0);
@@ -56,7 +73,7 @@ fn elf_with_dynsym(dynsym: &[u8], strings: &[u8]) -> Vec<u8> {
         64,
         dynsym.len(),
         2,
-        SYMBOL_BYTES as u64,
+        u64::try_from(SYMBOL_BYTES).expect("symbol entry size fits ELF64"),
     );
     push_section(&mut image, SHT_STRTAB, strings_at, strings.len(), 0, 0);
     image
@@ -64,21 +81,21 @@ fn elf_with_dynsym(dynsym: &[u8], strings: &[u8]) -> Vec<u8> {
 
 fn refusal(image: &[u8]) -> (String, AnalysisError) {
     let directory = TempDir::new().expect("temporary directory");
-    let path = directory.path().join("limit.so");
-    fs::write(&path, image).expect("fixture write succeeds");
-    let path = path.to_string_lossy().into_owned();
+    let fixture_path = directory.path().join("limit.so");
+    fs::write(&fixture_path, image).expect("fixture write succeeds");
+    let selected_path = fixture_path.to_string_lossy().into_owned();
     let error = NativeExportsProvider
         .inspect(
-            &InspectNativeExportsInput::new(&path),
+            &InspectNativeExportsInput::new(&selected_path),
             &CancellationSignal::new(),
         )
         .expect_err("the limit must be refused");
-    (path, error)
+    (selected_path, error)
 }
 
-fn constraint(error: &AnalysisError) -> &ResourceConstraintError {
-    match error.kind() {
-        AnalysisErrorKind::ResourceConstraint(error) => error,
+fn constraint(analysis_error: &AnalysisError) -> &ResourceConstraintError {
+    match analysis_error.kind() {
+        AnalysisErrorKind::ResourceConstraint(constraint) => constraint,
         other => panic!("expected a resource constraint, received {other:?}"),
     }
 }

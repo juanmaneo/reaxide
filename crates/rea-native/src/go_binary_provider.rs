@@ -62,17 +62,18 @@ impl GoBinaryProvider {
 
         let selected = select_native_image(&snapshot.bytes, input.architecture, &input.path)?;
         let image = selected.bytes;
-        let (format, build_info) = if image.starts_with(b"\x7fELF") {
+        let (format, build_info_result) = if image.starts_with(b"\x7fELF") {
             (GoBinaryFormat::Elf, parse_elf_go_build_info(image))
         } else if image.starts_with(b"MZ") {
             (GoBinaryFormat::Pe, parse_pe_go_build_info(image))
         } else {
             (GoBinaryFormat::Macho, parse_macho_go_build_info(image))
         };
-        let build_info = build_info.map_err(|failure| parse_failure(failure, &input.path))?;
+        let parsed_build_info =
+            build_info_result.map_err(|failure| parse_failure(failure, &input.path))?;
         let (architecture, bits, byte_order) = image_identity(image, format)
             .map_err(|message| invalid_format(OPERATION, message, None))?;
-        let build_info = add_file_offset(build_info, selected.file_offset)
+        let build_info = add_file_offset(parsed_build_info, selected.file_offset)
             .map_err(|message| invalid_format(OPERATION, message, None))?;
         if signal.is_cancelled() {
             return Err(AnalysisError::cancelled(OPERATION));
@@ -170,7 +171,7 @@ pub(crate) fn select_native_image<'a>(
 
 pub(crate) fn select_native_image_for_operation<'a>(
     bytes: &'a [u8],
-    architecture: Option<GoBinaryArchitecture>,
+    requested_architecture: Option<GoBinaryArchitecture>,
     path: &str,
     operation: &'static str,
 ) -> Result<SelectedNativeImage<'a>, AnalysisError> {
@@ -182,13 +183,13 @@ pub(crate) fn select_native_image_for_operation<'a>(
         )
     })?
     else {
-        return match architecture {
-            Some(architecture) => Err(AnalysisError::input(
+        return match requested_architecture {
+            Some(selected_architecture) => Err(AnalysisError::input(
                 operation,
                 [InputIssue::new(["architecture"], InputIssueReason::InvalidValue)
                     .with_message(format!(
                         "architecture {} was selected, but the file is not a universal Mach-O; omit architecture.",
-                        architecture.as_str()
+                        selected_architecture.as_str()
                     ))],
             )),
             None => Ok(SelectedNativeImage {
@@ -205,7 +206,7 @@ pub(crate) fn select_native_image_for_operation<'a>(
         .map(|slice| cpu_name(slice.cpu_type, slice.cpu_subtype))
         .collect::<Vec<_>>()
         .join(", ");
-    let Some(architecture) = architecture else {
+    let Some(selected_architecture) = requested_architecture else {
         return Err(AnalysisError::input(
             operation,
             [
@@ -218,7 +219,7 @@ pub(crate) fn select_native_image_for_operation<'a>(
     let matches = fat
         .slices
         .iter()
-        .filter(|slice| slice.cpu_type == macho_cpu_type(architecture))
+        .filter(|slice| slice.cpu_type == macho_cpu_type(selected_architecture))
         .collect::<Vec<_>>();
     let Some(slice) = matches.first().copied() else {
         return Err(AnalysisError::input(
@@ -227,7 +228,7 @@ pub(crate) fn select_native_image_for_operation<'a>(
                 InputIssue::new(["architecture"], InputIssueReason::InvalidValue).with_message(
                     format!(
                         "Universal Mach-O holds {available}, not {}.",
-                        architecture.as_str()
+                        selected_architecture.as_str()
                     ),
                 ),
             ],
@@ -239,7 +240,7 @@ pub(crate) fn select_native_image_for_operation<'a>(
             [InputIssue::new(["architecture"], InputIssueReason::InvalidValue).with_message(
                 format!(
                     "Universal Mach-O holds several {} slices ({available}); no slice was selected.",
-                    architecture.as_str()
+                    selected_architecture.as_str()
                 ),
             )],
         ));
@@ -256,16 +257,16 @@ pub(crate) fn select_native_image_for_operation<'a>(
             None,
         )
     })?;
-    let Some((cpu_type, cpu_subtype)) = thin_macho_identity(selected_bytes) else {
-        return Err(invalid_format(
+    let (cpu_type, cpu_subtype) = thin_macho_identity(selected_bytes).map_err(|message| {
+        invalid_format(
             operation,
             format!(
-                "FAT architecture {} has a truncated Mach-O identity",
+                "FAT architecture {} has an invalid Mach-O identity: {message}",
                 slice.index
             ),
             None,
-        ));
-    };
+        )
+    })?;
     if cpu_type != slice.cpu_type || cpu_subtype != slice.cpu_subtype {
         return Err(invalid_format(
             operation,
@@ -304,15 +305,13 @@ fn read_fat_container(bytes: &[u8]) -> Result<Option<FatContainer>, String> {
         [0xbf, 0xba, 0xfe, 0xca] => (true, true),
         _ => return Ok(None),
     };
-    if bytes.len() < 8 {
-        return Ok(None);
-    }
-    let count = read_ordered_u32(bytes, 4, little)? as usize;
+    let count = usize::try_from(read_ordered_u32(bytes, 4, little)?)
+        .map_err(|_| "FAT architecture count exceeds the addressable range".to_owned())?;
     if count == 0 {
         return Err("FAT header declares no architectures".to_owned());
     }
     if count > 128 {
-        return Ok(None);
+        return Err("FAT architecture count exceeds the 128-slice allowance".to_owned());
     }
     let entry_size = if wide { 32_usize } else { 20 };
     let table_end = count
@@ -320,7 +319,7 @@ fn read_fat_container(bytes: &[u8]) -> Result<Option<FatContainer>, String> {
         .and_then(|table_bytes| 8_usize.checked_add(table_bytes))
         .ok_or_else(|| "FAT architecture table size overflows".to_owned())?;
     if table_end > bytes.len() {
-        return Ok(None);
+        return Err("FAT architecture table is truncated".to_owned());
     }
 
     let mut slices = Vec::with_capacity(count);
@@ -331,15 +330,21 @@ fn read_fat_container(bytes: &[u8]) -> Result<Option<FatContainer>, String> {
         let (offset, size, alignment) = if wide {
             let offset = read_ordered_u64(bytes, base + 8, little)?;
             let size = read_ordered_u64(bytes, base + 16, little)?;
-            let offset = usize::try_from(offset)
+            let slice_offset = usize::try_from(offset)
                 .map_err(|_| "FAT offset exceeds the addressable range".to_owned())?;
-            let size = usize::try_from(size)
+            let slice_size = usize::try_from(size)
                 .map_err(|_| "FAT size exceeds the addressable range".to_owned())?;
-            (offset, size, read_ordered_u32(bytes, base + 24, little)?)
+            (
+                slice_offset,
+                slice_size,
+                read_ordered_u32(bytes, base + 24, little)?,
+            )
         } else {
             (
-                read_ordered_u32(bytes, base + 8, little)? as usize,
-                read_ordered_u32(bytes, base + 12, little)? as usize,
+                usize::try_from(read_ordered_u32(bytes, base + 8, little)?)
+                    .map_err(|_| "FAT offset exceeds the addressable range".to_owned())?,
+                usize::try_from(read_ordered_u32(bytes, base + 12, little)?)
+                    .map_err(|_| "FAT size exceeds the addressable range".to_owned())?,
                 read_ordered_u32(bytes, base + 16, little)?,
             )
         };
@@ -363,9 +368,12 @@ fn read_fat_container(bytes: &[u8]) -> Result<Option<FatContainer>, String> {
                 slice.index
             )
         })?;
-        if thin_macho_identity(range).is_none() {
-            return Ok(None);
-        }
+        thin_macho_identity(range).map_err(|message| {
+            format!(
+                "FAT architecture {} has an invalid Mach-O identity: {message}",
+                slice.index
+            )
+        })?;
     }
     Ok(Some(FatContainer { table_end, slices }))
 }
@@ -402,43 +410,45 @@ fn validate_fat_slice_range(
     Ok(())
 }
 
-fn thin_macho_identity(bytes: &[u8]) -> Option<(u32, u32)> {
-    let order = match bytes.get(..4)? {
+fn thin_macho_identity(bytes: &[u8]) -> Result<(u32, u32), String> {
+    let magic = bytes
+        .get(..4)
+        .ok_or_else(|| "Mach-O header is truncated".to_owned())?;
+    let order = match magic {
         [0xce, 0xfa, 0xed, 0xfe] | [0xcf, 0xfa, 0xed, 0xfe] => GoBinaryByteOrder::Little,
         [0xfe, 0xed, 0xfa, 0xce] | [0xfe, 0xed, 0xfa, 0xcf] => GoBinaryByteOrder::Big,
-        _ => return None,
+        _ => return Err("Mach-O header magic is invalid".to_owned()),
     };
-    Some((
-        read_u32(bytes, 4, order).ok()?,
-        read_u32(bytes, 8, order).ok()?,
-    ))
+    let cpu_type = read_u32(bytes, 4, order)?;
+    let cpu_subtype = read_u32(bytes, 8, order)?;
+    Ok((cpu_type, cpu_subtype))
 }
 
 fn read_ordered_u32(bytes: &[u8], offset: usize, little: bool) -> Result<u32, String> {
-    let value = bytes
+    let field_bytes = bytes
         .get(offset..offset.saturating_add(4))
         .ok_or_else(|| "FAT architecture table is truncated".to_owned())?;
-    let value: [u8; 4] = value
+    let word: [u8; 4] = field_bytes
         .try_into()
         .map_err(|_| "FAT architecture table is truncated".to_owned())?;
     Ok(if little {
-        u32::from_le_bytes(value)
+        u32::from_le_bytes(word)
     } else {
-        u32::from_be_bytes(value)
+        u32::from_be_bytes(word)
     })
 }
 
 fn read_ordered_u64(bytes: &[u8], offset: usize, little: bool) -> Result<u64, String> {
-    let value = bytes
+    let field_bytes = bytes
         .get(offset..offset.saturating_add(8))
         .ok_or_else(|| "FAT architecture table is truncated".to_owned())?;
-    let value: [u8; 8] = value
+    let word: [u8; 8] = field_bytes
         .try_into()
         .map_err(|_| "FAT architecture table is truncated".to_owned())?;
     Ok(if little {
-        u64::from_le_bytes(value)
+        u64::from_le_bytes(word)
     } else {
-        u64::from_be_bytes(value)
+        u64::from_be_bytes(word)
     })
 }
 
@@ -462,7 +472,7 @@ fn cpu_name(cpu_type: u32, cpu_subtype: u32) -> String {
     let subtype = format!("0x{cpu_subtype:x}");
     name.map_or_else(
         || format!("cpu type 0x{cpu_type:x} subtype {subtype}"),
-        |name| format!("{name} (subtype {subtype})"),
+        |architecture_name| format!("{architecture_name} (subtype {subtype})"),
     )
 }
 

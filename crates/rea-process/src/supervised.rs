@@ -90,13 +90,19 @@ struct SharedCapture {
 }
 
 impl SharedCapture {
-    fn record(&mut self, stdout: bool, bytes: &[u8], maximum_bytes: usize) {
-        let observed = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    fn record(&mut self, stdout: bool, bytes: &[u8], maximum_bytes: usize) -> io::Result<()> {
+        let observed = u64::try_from(bytes.len()).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("provider output chunk length is not representable: {error}"),
+            )
+        })?;
         let total = if stdout {
             &mut self.stdout_bytes
         } else {
             &mut self.stderr_bytes
         };
+        // The public counters are u64; saturate rather than wrap on extreme streams.
         *total = total.saturating_add(observed);
 
         let remaining = maximum_bytes.saturating_sub(self.retained_bytes);
@@ -108,6 +114,7 @@ impl SharedCapture {
         }
         self.retained_bytes = self.retained_bytes.saturating_add(retained);
         self.exceeded_limit |= retained < bytes.len();
+        Ok(())
     }
 
     fn output(&self, status: Option<ExitStatus>, cleanup_complete: bool) -> BoundedCommandOutput {
@@ -207,20 +214,20 @@ pub fn run_bounded_command(
 
     let started = Instant::now();
     let mut status = None;
-    let mut reason = None;
+    let mut failure_reason = None;
     loop {
         if cancellation.is_cancelled() {
-            reason = Some(BoundedCommandFailureReason::Cancelled);
+            failure_reason = Some(BoundedCommandFailureReason::Cancelled);
             break;
         }
         match capture.lock() {
             Ok(shared) if shared.exceeded_limit => {
-                reason = Some(BoundedCommandFailureReason::OutputLimit);
+                failure_reason = Some(BoundedCommandFailureReason::OutputLimit);
                 break;
             }
             Ok(_) => {}
             Err(_) => {
-                reason = Some(BoundedCommandFailureReason::Read(capture_poisoned()));
+                failure_reason = Some(BoundedCommandFailureReason::Read(capture_poisoned()));
                 break;
             }
         }
@@ -228,7 +235,7 @@ pub fn run_bounded_command(
             Ok(Some(exit)) => status = Some(exit),
             Ok(None) => {}
             Err(error) => {
-                reason = Some(BoundedCommandFailureReason::Wait(error));
+                failure_reason = Some(BoundedCommandFailureReason::Wait(error));
                 break;
             }
         }
@@ -237,16 +244,16 @@ pub fn run_bounded_command(
             break;
         }
         if started.elapsed() >= timeout {
-            reason = Some(BoundedCommandFailureReason::Timeout);
+            failure_reason = Some(BoundedCommandFailureReason::Timeout);
             break;
         }
         thread::sleep(POLL_INTERVAL.min(timeout.saturating_sub(started.elapsed())));
     }
 
-    if let Some(reason) = reason {
+    if let Some(failure) = failure_reason {
         return Err(Box::new(finish_failure(
             child,
-            reason,
+            failure,
             status,
             capture,
             Some(readers),
@@ -288,7 +295,7 @@ fn spawn_reader<R: Read + Send + 'static>(
                 Ok(0) => return Ok(()),
                 Ok(count) => {
                     let mut shared = capture.lock().map_err(|_| capture_poisoned())?;
-                    shared.record(stdout, &buffer[..count], maximum_output_bytes);
+                    shared.record(stdout, &buffer[..count], maximum_output_bytes)?;
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(error),
@@ -336,7 +343,7 @@ fn finish_failure(
     let reaped = status.is_some();
     let owner = if reaped { None } else { Some(child) };
 
-    if let Some(error) = readers.and_then(|readers| join_readers(readers).err()) {
+    if let Some(error) = readers.and_then(|reader_threads| join_readers(reader_threads).err()) {
         cleanup_error = combine_errors(cleanup_error, Some(error));
     }
     let (output, capture_error) = snapshot_capture(&capture, status, reaped);
@@ -396,13 +403,16 @@ fn capture_poisoned() -> io::Error {
     io::Error::other("provider output capture lock was poisoned")
 }
 
-fn combine_errors(first: Option<io::Error>, second: Option<io::Error>) -> Option<io::Error> {
-    match (first, second) {
+fn combine_errors(
+    primary_error: Option<io::Error>,
+    additional_error: Option<io::Error>,
+) -> Option<io::Error> {
+    match (primary_error, additional_error) {
         (None, None) => None,
         (Some(error), None) | (None, Some(error)) => Some(error),
-        (Some(first), Some(second)) => Some(io::Error::new(
-            first.kind(),
-            format!("{first}; additional cleanup failure: {second}"),
+        (Some(primary), Some(additional)) => Some(io::Error::new(
+            primary.kind(),
+            format!("{primary}; additional cleanup failure: {additional}"),
         )),
     }
 }

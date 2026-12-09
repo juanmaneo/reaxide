@@ -563,8 +563,8 @@ impl AnalysisError {
         failure: AnalysisError,
         diagnostics: Option<Map<String, Value>>,
     ) {
-        if let Some(diagnostics) = diagnostics {
-            self.retain_diagnostics(diagnostics);
+        if let Some(additional_diagnostics) = diagnostics {
+            self.retain_diagnostics(additional_diagnostics);
         }
         self.0.secondary_failures.push(failure);
     }

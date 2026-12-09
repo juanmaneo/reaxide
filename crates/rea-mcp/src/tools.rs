@@ -647,8 +647,8 @@ pub fn catalog() -> Vec<Value> {
 /// Run the tool named by `tools/call` parameters. A workflow failure is a
 /// successful JSON-RPC result with `isError`; only malformed parameters are
 /// JSON-RPC errors.
-pub fn call(params: Option<&Value>) -> Result<Value, RpcError> {
-    let params = params
+pub fn call(raw_params: Option<&Value>) -> Result<Value, RpcError> {
+    let params = raw_params
         .and_then(Value::as_object)
         .ok_or_else(|| RpcError::InvalidParams("tools/call requires an object".to_owned()))?;
     let name = params
@@ -751,10 +751,10 @@ fn title(name: &str) -> String {
     name.split('_')
         .map(|word| {
             let mut characters = word.chars();
-            characters
-                .next()
-                .map(|first| first.to_uppercase().chain(characters).collect::<String>())
-                .unwrap_or_default()
+            match characters.next() {
+                Some(first) => first.to_uppercase().chain(characters).collect::<String>(),
+                None => String::new(),
+            }
         })
         .collect::<Vec<_>>()
         .join(" ")

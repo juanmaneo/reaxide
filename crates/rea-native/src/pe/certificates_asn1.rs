@@ -396,7 +396,7 @@ fn decode_oid(content: &[u8]) -> Result<String, DecodeFailure> {
         if arc_bytes == 1 && byte == 0x80 {
             return Err(malformed("Non-minimal OBJECT IDENTIFIER component."));
         }
-        decimal_multiply_add(&mut decimal_digits, 128, u16::from(byte & 0x7f));
+        decimal_multiply_add(&mut decimal_digits, 128, u16::from(byte & 0x7f))?;
         if byte & 0x80 != 0 {
             continue;
         }
@@ -425,17 +425,26 @@ fn decode_oid(content: &[u8]) -> Result<String, DecodeFailure> {
     Ok(arcs.join("."))
 }
 
-fn decimal_multiply_add(digits: &mut Vec<u8>, multiplier: u16, addend: u16) {
+fn decimal_multiply_add(
+    digits: &mut Vec<u8>,
+    multiplier: u16,
+    addend: u16,
+) -> Result<(), DecodeFailure> {
     let mut carry = addend;
     for digit in digits.iter_mut() {
         let value = u16::from(*digit) * multiplier + carry;
-        *digit = (value % 10) as u8;
+        let decimal_digit = u8::try_from(value % 10)
+            .map_err(|_| malformed("OBJECT IDENTIFIER decimal digit exceeds its range."))?;
+        *digit = decimal_digit;
         carry = value / 10;
     }
     while carry != 0 {
-        digits.push((carry % 10) as u8);
+        let carry_digit = u8::try_from(carry % 10)
+            .map_err(|_| malformed("OBJECT IDENTIFIER decimal digit exceeds its range."))?;
+        digits.push(carry_digit);
         carry /= 10;
     }
+    Ok(())
 }
 
 fn decimal_string(digits: &[u8]) -> String {
@@ -622,7 +631,11 @@ fn decode_name(
         if index != 0 {
             text.push_str(", ");
         }
-        text.push_str(attribute.oid_name.as_deref().unwrap_or(&attribute.oid));
+        let attribute_name = match attribute.oid_name.as_deref() {
+            Some(name) => name,
+            None => attribute.oid.as_str(),
+        };
+        text.push_str(attribute_name);
         text.push('=');
         text.push_str(&attribute.value);
     }
@@ -680,7 +693,10 @@ fn require_bit_string_content(content: &[u8], label: &str) -> Result<(), DecodeF
                 "{label} BIT STRING is truncated or has invalid unused bits."
             ))
         })?;
-    let last = content.last().copied().unwrap_or(0);
+    let last = content
+        .last()
+        .copied()
+        .ok_or_else(|| malformed(format!("{label} BIT STRING is truncated.")))?;
     let invalid_empty_padding = content.len() == 1 && unused != 0;
     let padding_mask = (1u8 << unused) - 1;
     if invalid_empty_padding || last & padding_mask != 0 {
@@ -691,11 +707,15 @@ fn require_bit_string_content(content: &[u8], label: &str) -> Result<(), DecodeF
     Ok(())
 }
 
-fn require_bit_string(node: Option<&Node>, bytes: &[u8], label: &str) -> Result<(), DecodeFailure> {
-    let node = node
-        .filter(|node| node.tag == 0x03)
+fn require_bit_string(
+    candidate: Option<&Node>,
+    bytes: &[u8],
+    label: &str,
+) -> Result<(), DecodeFailure> {
+    let bit_string = candidate
+        .filter(|candidate_node| candidate_node.tag == 0x03)
         .ok_or_else(|| malformed(format!("{label} is not a BIT STRING.")))?;
-    require_bit_string_content(node.content(bytes)?, label)
+    require_bit_string_content(bit_string.content(bytes)?, label)
 }
 
 fn validity_time(
@@ -983,31 +1003,26 @@ fn parse_certificate(
             .ok_or_else(|| malformed("TBSCertificate version is not v1, v2 or v3."))?;
         index = 1;
     }
-    let serial = tbs_children.get(index).filter(|field| field.tag == 0x02);
-    let tbs_signature = tbs_children.get(index + 1);
-    let issuer = tbs_children.get(index + 2);
-    let validity = tbs_children.get(index + 3);
-    let subject = tbs_children.get(index + 4);
-    let subject_public_key_info = tbs_children.get(index + 5);
-    if serial.is_none()
-        || tbs_signature.is_none()
-        || issuer.is_none()
-        || validity.is_none()
-        || subject.is_none()
-        || subject_public_key_info.is_none()
-    {
+    let (
+        Some(serial),
+        Some(tbs_signature),
+        Some(issuer),
+        Some(validity),
+        Some(subject),
+        Some(subject_public_key_info),
+    ) = (
+        tbs_children.get(index).filter(|field| field.tag == 0x02),
+        tbs_children.get(index + 1),
+        tbs_children.get(index + 2),
+        tbs_children.get(index + 3),
+        tbs_children.get(index + 4),
+        tbs_children.get(index + 5),
+    )
+    else {
         return Err(malformed(
             "TBSCertificate is missing serial, signature, issuer, validity, subject, or subjectPublicKeyInfo.",
         ));
-    }
-    let serial = serial.ok_or_else(|| malformed("TBSCertificate serialNumber is missing."))?;
-    let tbs_signature =
-        tbs_signature.ok_or_else(|| malformed("TBSCertificate signature is missing."))?;
-    let issuer = issuer.ok_or_else(|| malformed("TBSCertificate issuer is missing."))?;
-    let validity = validity.ok_or_else(|| malformed("TBSCertificate validity is missing."))?;
-    let subject = subject.ok_or_else(|| malformed("TBSCertificate subject is missing."))?;
-    let subject_public_key_info = subject_public_key_info
-        .ok_or_else(|| malformed("TBSCertificate subjectPublicKeyInfo is missing."))?;
+    };
     algorithm_oid(bytes, tbs_signature)?;
     if signature_algorithm.tag != tbs_signature.tag
         || signature_algorithm.content(bytes)? != tbs_signature.content(bytes)?
@@ -1053,19 +1068,23 @@ fn signer_identifier(
     budget: &mut TextBudget,
 ) -> Result<SignerIdentifier, DecodeFailure> {
     if sid.tag == 0x30 {
-        let name = sid.children.first().filter(|child| child.tag == 0x30);
-        let serial = sid.children.get(1).filter(|child| child.tag == 0x02);
-        if sid.children.len() != 2 || name.is_none() || serial.is_none() {
+        if sid.children.len() != 2 {
             return Err(malformed("SignerInfo issuerAndSerialNumber is truncated."));
         }
-        let name =
-            name.ok_or_else(|| malformed("SignerInfo issuerAndSerialNumber is truncated."))?;
-        let serial =
-            serial.ok_or_else(|| malformed("SignerInfo issuerAndSerialNumber is truncated."))?;
+        let issuer_name_node = sid
+            .children
+            .first()
+            .filter(|child| child.tag == 0x30)
+            .ok_or_else(|| malformed("SignerInfo issuerAndSerialNumber is truncated."))?;
+        let serial_number_node = sid
+            .children
+            .get(1)
+            .filter(|child| child.tag == 0x02)
+            .ok_or_else(|| malformed("SignerInfo issuerAndSerialNumber is truncated."))?;
         return Ok((
-            Some(decode_name(bytes, name, budget)?),
+            Some(decode_name(bytes, issuer_name_node, budget)?),
             Some(integer_hex(
-                serial.content(bytes)?,
+                serial_number_node.content(bytes)?,
                 budget,
                 "SignerInfo issuerAndSerialNumber serialNumber",
             )?),
@@ -1203,8 +1222,8 @@ fn parse_signed_data(
     }
 
     let mut cursor = 3usize;
-    let certificate_set = children.get(cursor).filter(|field| field.tag == 0xa0);
-    if certificate_set.is_some() {
+    let certificate_set_candidate = children.get(cursor).filter(|field| field.tag == 0xa0);
+    if certificate_set_candidate.is_some() {
         cursor += 1;
     }
     if children.get(cursor).is_some_and(|field| field.tag == 0xa1) {
@@ -1222,8 +1241,8 @@ fn parse_signed_data(
     }
 
     let mut certificates = Vec::new();
-    if let Some(certificate_set) = certificate_set {
-        for certificate in &certificate_set.children {
+    if let Some(certificate_set_node) = certificate_set_candidate {
+        for certificate in &certificate_set_node.children {
             certificates.push(parse_certificate(bytes, certificate, budget)?);
         }
     }

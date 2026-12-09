@@ -49,30 +49,45 @@ fn malformed(message: impl Into<String>) -> ElfImageFailure {
     ElfImageFailure::Malformed(message.into())
 }
 
-fn as_u64(value: usize) -> u64 {
-    u64::try_from(value).unwrap_or(u64::MAX)
-}
-
 /// The file offset of table entry `index`, given the table's first byte.
-fn entry_offset(table_offset: u64, index: usize, width: usize) -> u64 {
-    table_offset.saturating_add(as_u64(index).saturating_mul(as_u64(width)))
+fn entry_offset(table_offset: u64, index: usize, width: usize) -> Result<u64, ElfImageFailure> {
+    let index_u64 = u64::try_from(index)
+        .map_err(|_| malformed("ELF table entry index exceeds exact host precision"))?;
+    let width_u64 = u64::try_from(width)
+        .map_err(|_| malformed("ELF table entry width exceeds exact host precision"))?;
+    let relative = index_u64
+        .checked_mul(width_u64)
+        .ok_or_else(|| malformed("ELF table entry offset overflows"))?;
+    table_offset
+        .checked_add(relative)
+        .ok_or_else(|| malformed("ELF table entry offset overflows"))
 }
 
 /// `offset..offset + size` when it lies inside `length` bytes.
 pub(crate) fn file_range(length: usize, offset: u64, size: u64) -> Option<Range<usize>> {
-    let available = as_u64(length);
-    if offset > available || size > available - offset {
+    let start = match usize::try_from(offset) {
+        Ok(start) => start,
+        Err(_) => return None,
+    };
+    if start > length {
         return None;
     }
-    let start = usize::try_from(offset).ok()?;
-    Some(start..start + usize::try_from(size).ok()?)
+    let size_usize = match usize::try_from(size) {
+        Ok(converted_size) => converted_size,
+        Err(_) => return None,
+    };
+    let end = start.checked_add(size_usize)?;
+    if end > length {
+        return None;
+    }
+    Some(start..end)
 }
 
 /// One positional structural read.
 fn request(bytes: &[u8], offset: u64, size: u128) -> Result<&[u8], ElfImageFailure> {
-    let range = u64::try_from(size)
-        .ok()
-        .and_then(|size| file_range(bytes.len(), offset, size))
+    let size_u64 = u64::try_from(size)
+        .map_err(|_| malformed("Native directory range is truncated or outside the file"))?;
+    let range = file_range(bytes.len(), offset, size_u64)
         .and_then(|range| bytes.get(range))
         .ok_or_else(|| malformed("Native directory range is truncated or outside the file"))?;
     if range.len() > STRUCTURE_BYTES {
@@ -124,7 +139,8 @@ fn table_failure(
         return Err(malformed(format!("ELF {label} overlaps the fixed header")));
     }
     let size = u128::from(count) * u128::from(width);
-    let file = u128::from(as_u64(file_bytes));
+    let file = u128::try_from(file_bytes)
+        .map_err(|_| malformed("ELF file length exceeds exact address precision"))?;
     if size != 0 && (u128::from(offset) > file || size > file - u128::from(offset)) {
         return Err(malformed(format!(
             "truncated ELF {label}: declared file range {offset}..{} exceeds the {file_bytes}-byte file",
@@ -369,7 +385,8 @@ fn admit_declared_range(
     offset: u64,
     size: u64,
 ) -> Result<(), ElfImageFailure> {
-    let file = u128::from(as_u64(file_bytes));
+    let file = u128::try_from(file_bytes)
+        .map_err(|_| malformed("ELF file length exceeds exact address precision"))?;
     let (start, end) = (u128::from(offset), u128::from(offset) + u128::from(size));
     if size != 0 && (start > file || end - start > file - start) {
         return Err(malformed(format!(
@@ -405,10 +422,11 @@ pub(crate) fn read_elf_directory(bytes: &[u8]) -> Result<ElfDirectory<'_>, ElfIm
             u128::from(tables.program_count) * u128::from(tables.program_width),
         )?;
         for (index, record) in table.chunks_exact(width).enumerate() {
-            let header = read_elf_program_header(record, class, endian).map_err(malformed)?;
+            let program_header =
+                read_elf_program_header(record, class, endian).map_err(malformed)?;
             programs.push(ProgramRecord {
-                header,
-                header_offset: entry_offset(tables.program_offset, index, width),
+                header: program_header,
+                header_offset: entry_offset(tables.program_offset, index, width)?,
             });
         }
     }
@@ -425,17 +443,25 @@ pub(crate) fn read_elf_directory(bytes: &[u8]) -> Result<ElfDirectory<'_>, ElfIm
             u128::from(tables.section_count) * u128::from(tables.section_width),
         )?;
         if tables.names_index != 0 {
-            let at = usize::try_from(tables.names_index)
-                .unwrap_or(usize::MAX)
-                .saturating_mul(width);
-            let record = table.get(at..).unwrap_or_default();
+            let names_index = usize::try_from(tables.names_index)
+                .map_err(|_| malformed("ELF section header is truncated"))?;
+            let at = names_index
+                .checked_mul(width)
+                .ok_or_else(|| malformed("ELF section header is truncated"))?;
+            let record = table
+                .get(at..)
+                .ok_or_else(|| malformed("ELF section header is truncated"))?;
             let names_section =
                 read_elf_section_header(record, class, endian).map_err(malformed)?;
             if names_section.section_type != SHT_STRTAB {
                 return Err(malformed("ELF section name table is not a string table"));
             }
             let raw = request(bytes, names_section.offset, u128::from(names_section.size))?;
-            let allowance = as_u64(STRUCTURE_BYTES - raw.len());
+            let allowance = u64::try_from(STRUCTURE_BYTES - raw.len()).map_err(|_| {
+                ElfImageFailure::Structure(
+                    "ELF section-name decoding allowance exceeds exact host precision".to_owned(),
+                )
+            })?;
             match decode_elf_section_name_table(
                 raw,
                 names_section.flags,
@@ -454,8 +480,11 @@ pub(crate) fn read_elf_directory(bytes: &[u8]) -> Result<ElfDirectory<'_>, ElfIm
                         "ELF section names are unavailable because compression type {compression_type} is unsupported"
                     ));
                 }
-                Ok(SectionNameTable::Available { bytes, .. }) => {
-                    names = bytes;
+                Ok(SectionNameTable::Available {
+                    bytes: decoded_names,
+                    ..
+                }) => {
+                    names = decoded_names;
                     names_available = true;
                 }
             }
@@ -474,9 +503,13 @@ pub(crate) fn read_elf_directory(bytes: &[u8]) -> Result<ElfDirectory<'_>, ElfIm
                 let cached = match cache.get(&section.name_offset) {
                     Some(cached) => Some(cached.clone()),
                     None => {
-                        let start = usize::try_from(section.name_offset).unwrap_or(usize::MAX);
-                        let observed =
-                            observe_string_table_entry(&names, start, MAX_SECTION_NAME_BYTES);
+                        let (start_offset, observed) = match usize::try_from(section.name_offset) {
+                            Ok(start) => (
+                                Some(start),
+                                observe_string_table_entry(&names, start, MAX_SECTION_NAME_BYTES),
+                            ),
+                            Err(_) => (None, StringTableEntry::Outside),
+                        };
                         name_bytes = name_bytes.saturating_add(observed.examined_bytes());
                         if name_bytes > STRUCTURE_BYTES {
                             return Err(ElfImageFailure::Structure(
@@ -484,7 +517,7 @@ pub(crate) fn read_elf_directory(bytes: &[u8]) -> Result<ElfDirectory<'_>, ElfIm
                                     .to_owned(),
                             ));
                         }
-                        let decoded = match observed {
+                        let cached_name = match observed {
                             StringTableEntry::Outside => {
                                 section_names_limitation.get_or_insert_with(|| {
                                     "ELF section names are incomplete because a name offset is outside its string table".to_owned()
@@ -492,7 +525,12 @@ pub(crate) fn read_elf_directory(bytes: &[u8]) -> Result<ElfDirectory<'_>, ElfIm
                                 None
                             }
                             StringTableEntry::Terminated(text) => {
-                                Some(CachedName::Known(start..start + text.len()))
+                                let Some(name_start) = start_offset else {
+                                    return Err(malformed(
+                                        "ELF section name offset exceeds host precision",
+                                    ));
+                                };
+                                Some(CachedName::Known(name_start..name_start + text.len()))
                             }
                             StringTableEntry::Truncated { .. } => {
                                 section_names_limitation.get_or_insert_with(|| {
@@ -501,10 +539,10 @@ pub(crate) fn read_elf_directory(bytes: &[u8]) -> Result<ElfDirectory<'_>, ElfIm
                                 Some(CachedName::Truncated)
                             }
                         };
-                        if let Some(decoded) = &decoded {
-                            cache.insert(section.name_offset, decoded.clone());
+                        if let Some(cached_entry) = &cached_name {
+                            cache.insert(section.name_offset, cached_entry.clone());
                         }
-                        decoded
+                        cached_name
                     }
                 };
                 if let Some(CachedName::Known(range)) = cached {
@@ -516,7 +554,7 @@ pub(crate) fn read_elf_directory(bytes: &[u8]) -> Result<ElfDirectory<'_>, ElfIm
                 && file_range(bytes.len(), section.offset, section.size).is_some();
             sections.push(SectionRecord {
                 header: section,
-                header_offset: entry_offset(tables.section_offset, index, width),
+                header_offset: entry_offset(tables.section_offset, index, width)?,
                 name,
                 file_backed,
             });

@@ -119,8 +119,8 @@ impl RustBinaryProvider {
         let mut rustc = rustc_commit(image, &facts.read_only_ranges)
             .map_err(|failure| project_failure(failure, &input.path))?;
         if selected.file_offset != 0 {
-            if let Some(metadata) = &mut metadata {
-                metadata.file_offset = metadata
+            if let Some(selected_metadata) = &mut metadata {
+                selected_metadata.file_offset = selected_metadata
                     .file_offset
                     .checked_add(selected.file_offset)
                     .ok_or_else(|| {
@@ -335,31 +335,35 @@ fn pe_facts(bytes: &[u8]) -> Result<ImageFacts, ReadFailure> {
         })?;
         let raw_size = usize::try_from(section.raw_size)
             .map_err(|_| ReadFailure::Malformed("PE section size is not addressable".to_owned()))?;
+        let virtual_size = usize::try_from(section.virtual_size).map_err(|_| {
+            ReadFailure::Malformed("PE section virtual size is not addressable".to_owned())
+        })?;
         let stored = if section.virtual_size == 0 {
             raw_size
         } else {
-            raw_size.min(section.virtual_size as usize)
+            raw_size.min(virtual_size)
         };
-        let range = checked_range(bytes.len(), offset, stored);
-        let file_backed = stored > 0 && range.is_some();
+        let section_range = checked_range(bytes.len(), offset, stored);
+        let file_backed = stored > 0 && section_range.is_some();
         let read_only = file_backed
             && section.characteristics & PE_SCN_MEM_READ != 0
             && section.characteristics & (PE_SCN_MEM_WRITE | PE_SCN_MEM_EXECUTE) == 0
             && section.characteristics & PE_SCN_CNT_INITIALIZED_DATA != 0;
-        if read_only && let Some(range) = range {
-            read_only_ranges.push(range);
+        if read_only && let Some(read_only_range) = section_range {
+            read_only_ranges.push(read_only_range);
         }
-        let aligned_padding = image.file_alignment > 0
-            && raw_size > 0
-            && raw_size.is_multiple_of(image.file_alignment as usize);
+        let file_alignment = usize::try_from(image.file_alignment).map_err(|_| {
+            ReadFailure::Malformed("PE file alignment is not addressable".to_owned())
+        })?;
+        let aligned_padding =
+            image.file_alignment > 0 && raw_size > 0 && raw_size.is_multiple_of(file_alignment);
         sections.push(ImageSection {
             name: Some(section.name.clone()),
             offset,
             stored_size: stored,
             compressed: false,
             file_backed,
-            pe_alignment: (section.virtual_size == 0 && aligned_padding)
-                .then_some(image.file_alignment as usize),
+            pe_alignment: (section.virtual_size == 0 && aligned_padding).then_some(file_alignment),
         });
     }
     Ok(ImageFacts {
@@ -404,8 +408,8 @@ fn macho_facts(bytes: &[u8]) -> Result<ImageFacts, ReadFailure> {
         ));
     }
     let cpu = read_u32(bytes, 4, little)?;
-    let ncmds = read_u32(bytes, 16, little)? as usize;
-    let command_bytes = read_u32(bytes, 20, little)? as usize;
+    let ncmds = read_u32_as_usize(bytes, 16, little, "Mach-O load command count")?;
+    let command_bytes = read_u32_as_usize(bytes, 20, little, "Mach-O load-command size")?;
     if command_bytes > 16 * 1024 * 1024 {
         return Err(ReadFailure::Resource(
             ResourceKind::Memory,
@@ -425,13 +429,14 @@ fn macho_facts(bytes: &[u8]) -> Result<ImageFacts, ReadFailure> {
     let mut read_only_ranges = Vec::new();
     for _ in 0..ncmds {
         let cmd = read_u32(bytes, cursor, little)?;
-        let cmdsize = read_u32(
+        let cmdsize = read_u32_as_usize(
             bytes,
             cursor.checked_add(4).ok_or_else(|| {
                 ReadFailure::Malformed("Mach-O command offset overflows".to_owned())
             })?,
             little,
-        )? as usize;
+            "Mach-O command size",
+        )?;
         let end = cursor
             .checked_add(cmdsize)
             .filter(|end| *end <= command_end)
@@ -467,7 +472,7 @@ fn macho_facts(bytes: &[u8]) -> Result<ImageFacts, ReadFailure> {
                     read_u64(bytes, cursor + 40, little)?,
                     read_u64(bytes, cursor + 48, little)?,
                     read_u32(bytes, cursor + 60, little)?,
-                    read_u32(bytes, cursor + 64, little)? as usize,
+                    read_u32_as_usize(bytes, cursor + 64, little, "Mach-O section count")?,
                 )
             } else {
                 (
@@ -476,19 +481,22 @@ fn macho_facts(bytes: &[u8]) -> Result<ImageFacts, ReadFailure> {
                     u64::from(read_u32(bytes, cursor + 32, little)?),
                     u64::from(read_u32(bytes, cursor + 36, little)?),
                     read_u32(bytes, cursor + 44, little)?,
-                    read_u32(bytes, cursor + 48, little)? as usize,
+                    read_u32_as_usize(bytes, cursor + 48, little, "Mach-O section count")?,
                 )
             };
-            let section_table = nsects
+            let section_table_end = nsects
                 .checked_mul(section_size)
-                .and_then(|size| base.checked_add(size))
-                .filter(|size| *size <= cmdsize)
+                .and_then(|table_bytes| base.checked_add(table_bytes))
                 .ok_or_else(|| {
                     ReadFailure::Malformed(
                         "Mach-O section table exceeds its segment command".to_owned(),
                     )
                 })?;
-            let _ = section_table;
+            if section_table_end > cmdsize {
+                return Err(ReadFailure::Malformed(
+                    "Mach-O section table exceeds its segment command".to_owned(),
+                ));
+            }
             let segment_offset = usize::try_from(fileoff).map_err(|_| {
                 ReadFailure::Malformed("Mach-O segment offset is not addressable".to_owned())
             })?;
@@ -506,7 +514,7 @@ fn macho_facts(bytes: &[u8]) -> Result<ImageFacts, ReadFailure> {
                 let at = cursor + base + index * section_size;
                 let sectname = fixed_name(bytes, at)?;
                 let segname = fixed_name(bytes, at + 16)?;
-                let (addr, size, offset, flags) = if wide {
+                let (addr, section_size_raw, section_offset_raw, flags) = if wide {
                     (
                         read_u64(bytes, at + 32, little)?,
                         read_u64(bytes, at + 40, little)?,
@@ -521,46 +529,37 @@ fn macho_facts(bytes: &[u8]) -> Result<ImageFacts, ReadFailure> {
                         read_u32(bytes, at + 56, little)?,
                     )
                 };
-                let size = usize::try_from(size).map_err(|_| {
+                let section_size_bytes = usize::try_from(section_size_raw).map_err(|_| {
                     ReadFailure::Malformed("Mach-O section size is not addressable".to_owned())
                 })?;
-                let offset = usize::try_from(offset).map_err(|_| {
+                let section_file_offset = usize::try_from(section_offset_raw).map_err(|_| {
                     ReadFailure::Malformed("Mach-O section offset is not addressable".to_owned())
                 })?;
                 let zero_fill = matches!(flags & 0xff, 1 | 12 | 18);
                 let address_delta = addr.checked_sub(vmaddr);
-                let file_delta = u64::try_from(offset)
-                    .ok()
-                    .and_then(|section_offset| section_offset.checked_sub(fileoff));
-                let section_size = u64::try_from(size).ok();
-                let in_segment_memory =
-                    address_delta
-                        .zip(section_size)
-                        .is_some_and(|(delta, section_size)| {
-                            delta <= vmsize && section_size <= vmsize.saturating_sub(delta)
-                        });
-                let in_segment_file =
-                    file_delta
-                        .zip(section_size)
-                        .is_some_and(|(delta, section_size)| {
-                            delta <= filesize && section_size <= filesize.saturating_sub(delta)
-                        });
-                let range = (!zero_fill && in_segment_memory && in_segment_file)
-                    .then(|| checked_range(bytes.len(), offset, size))
+                let file_delta = u64::from(section_offset_raw).checked_sub(fileoff);
+                let in_segment_memory = address_delta.is_some_and(|delta| {
+                    delta <= vmsize && section_size_raw <= vmsize.saturating_sub(delta)
+                });
+                let in_segment_file = file_delta.is_some_and(|delta| {
+                    delta <= filesize && section_size_raw <= filesize.saturating_sub(delta)
+                });
+                let section_data_range = (!zero_fill && in_segment_memory && in_segment_file)
+                    .then(|| checked_range(bytes.len(), section_file_offset, section_size_bytes))
                     .flatten();
-                let file_backed = range.is_some();
+                let file_backed = section_data_range.is_some();
                 let read_only = file_backed
                     && initprot & 1 != 0
                     && initprot & 2 == 0
                     && flags & MACHO_SECTION_READ_ONLY_EXCLUSIONS == 0;
-                if read_only && let Some(range) = range {
-                    read_only_ranges.push(range);
+                if read_only && let Some(read_only_range) = section_data_range {
+                    read_only_ranges.push(read_only_range);
                 }
                 let name = format!("{},{}", segname, sectname);
                 sections.push(ImageSection {
                     name: Some(name),
-                    offset,
-                    stored_size: size,
+                    offset: section_file_offset,
+                    stored_size: section_size_bytes,
                     compressed: false,
                     file_backed,
                     pe_alignment: None,
@@ -613,7 +612,10 @@ fn fixed_name(bytes: &[u8], offset: usize) -> Result<String, ReadFailure> {
     let raw = bytes
         .get(offset..end)
         .ok_or_else(|| ReadFailure::Malformed("Mach-O section name is truncated".to_owned()))?;
-    let name_end = raw.iter().position(|byte| *byte == 0).unwrap_or(raw.len());
+    let name_end = match raw.iter().position(|byte| *byte == 0) {
+        Some(terminator) => terminator,
+        None => raw.len(),
+    };
     Ok(crate::elf::latin1(&raw[..name_end]))
 }
 
@@ -761,9 +763,9 @@ fn parse_dependency_section(
     let text = std::str::from_utf8(&inflated)
         .map_err(|_| ReadFailure::Malformed("Dependency JSON is not valid UTF-8".to_owned()))?;
     reject_depth_and_duplicate_keys(text)?;
-    let value: Value = serde_json::from_str(text)
+    let parsed_document: Value = serde_json::from_str(text)
         .map_err(|_| ReadFailure::Malformed("Dependency section JSON is invalid".to_owned()))?;
-    let document = value.as_object().ok_or_else(|| {
+    let document = parsed_document.as_object().ok_or_else(|| {
         ReadFailure::Malformed("Dependency JSON does not match the format schema".to_owned())
     })?;
     reject_keys(
@@ -812,38 +814,40 @@ fn parse_dependency_section(
             object
                 .get(field)
                 .and_then(Value::as_str)
-                .filter(|value| !value.is_empty())
+                .filter(|text_value| !text_value.is_empty())
                 .map(str::to_owned)
                 .ok_or_else(malformed)
         };
-        let name = nonempty("name")?;
+        let package_name = nonempty("name")?;
         let version = nonempty("version")?;
         let source = nonempty("source")?;
         let kind = match object.get("kind") {
             None => None,
-            Some(Value::String(value)) if value == "runtime" => Some(RustPackageKind::Runtime),
-            Some(Value::String(value)) if value == "build" => Some(RustPackageKind::Build),
+            Some(Value::String(kind_name)) if kind_name == "runtime" => {
+                Some(RustPackageKind::Runtime)
+            }
+            Some(Value::String(kind_name)) if kind_name == "build" => Some(RustPackageKind::Build),
             _ => return Err(malformed()),
         };
         let dependencies = match object.get("dependencies") {
             None => Vec::new(),
-            Some(Value::Array(values)) => values
+            Some(Value::Array(dependency_values)) => dependency_values
                 .iter()
-                .map(|value| {
-                    nonnegative_safe_integer(value)
-                        .and_then(|index| usize::try_from(index).ok())
-                        .ok_or_else(malformed)
+                .map(|dependency_value| {
+                    let dependency_index =
+                        nonnegative_safe_integer(dependency_value).ok_or_else(malformed)?;
+                    usize::try_from(dependency_index).map_err(|_| malformed())
                 })
                 .collect::<Result<Vec<_>, _>>()?,
             _ => return Err(malformed()),
         };
         let features = match object.get("features") {
             None => None,
-            Some(Value::Array(values)) => Some(
-                values
+            Some(Value::Array(feature_values)) => Some(
+                feature_values
                     .iter()
-                    .map(|value| {
-                        value
+                    .map(|feature_value| {
+                        feature_value
                             .as_str()
                             .filter(|feature| !feature.is_empty())
                             .map(str::to_owned)
@@ -855,14 +859,14 @@ fn parse_dependency_section(
         };
         let root = match object.get("root") {
             None => false,
-            Some(Value::Bool(value)) => *value,
+            Some(Value::Bool(root_value)) => *root_value,
             _ => return Err(malformed()),
         };
         if root {
             roots.push(index);
         }
         packages.push(RustPackage {
-            name,
+            name: package_name,
             version,
             source,
             kind,
@@ -911,33 +915,48 @@ fn parse_dependency_section(
 }
 
 fn inflate_zlib(input: &[u8], maximum: usize) -> Result<(Vec<u8>, usize), ReadFailure> {
+    let maximum_bytes = u64::try_from(maximum).map_err(|_| {
+        ReadFailure::Malformed("Inflated data limit exceeds the supported range".to_owned())
+    })?;
     let mut decoder = Decompress::new(true);
     let mut output = Vec::with_capacity(maximum.min(64 * 1024));
     let mut chunk = [0_u8; 8192];
     loop {
         let before_in = decoder.total_in();
         let before_out = decoder.total_out();
+        let input_offset = usize::try_from(before_in).map_err(|_| {
+            ReadFailure::Malformed("Compressed stream cursor exceeds the host range".to_owned())
+        })?;
+        let remaining_input = input.get(input_offset..).ok_or_else(|| {
+            ReadFailure::Malformed("Compressed stream cursor exceeds its input".to_owned())
+        })?;
         let status = decoder
-            .decompress(
-                input
-                    .get(usize::try_from(before_in).unwrap_or(usize::MAX)..)
-                    .unwrap_or(&[]),
-                &mut chunk,
-                FlushDecompress::Finish,
-            )
+            .decompress(remaining_input, &mut chunk, FlushDecompress::Finish)
             .map_err(|_| {
                 ReadFailure::Malformed(
                     "Dependency section is not a complete zlib stream".to_owned(),
                 )
             })?;
-        let produced =
-            usize::try_from(decoder.total_out().saturating_sub(before_out)).unwrap_or(usize::MAX);
-        if produced > maximum.saturating_sub(output.len()) {
+        let produced_bytes = decoder.total_out().checked_sub(before_out).ok_or_else(|| {
+            ReadFailure::Malformed("Inflated stream output count moved backwards".to_owned())
+        })?;
+        let produced = usize::try_from(produced_bytes).map_err(|_| {
+            ReadFailure::Resource(
+                ResourceKind::Memory,
+                "Inflated dependency JSON exceeds the size limit".to_owned(),
+                "maximum_uncompressed_bytes",
+                maximum_bytes,
+            )
+        })?;
+        let remaining_output = maximum.checked_sub(output.len()).ok_or_else(|| {
+            ReadFailure::Malformed("Inflated output already exceeds its size limit".to_owned())
+        })?;
+        if produced > remaining_output {
             return Err(ReadFailure::Resource(
                 ResourceKind::Memory,
                 "Inflated dependency JSON exceeds the size limit".to_owned(),
                 "maximum_uncompressed_bytes",
-                maximum as u64,
+                maximum_bytes,
             ));
         }
         output.extend_from_slice(
@@ -958,7 +977,7 @@ fn inflate_zlib(input: &[u8], maximum: usize) -> Result<(Vec<u8>, usize), ReadFa
                 ResourceKind::Memory,
                 "Inflated dependency JSON exceeds the size limit".to_owned(),
                 "maximum_uncompressed_bytes",
-                maximum as u64,
+                maximum_bytes,
             ));
         }
     }
@@ -974,11 +993,11 @@ fn admit_graph_expansion(packages: &[Value]) -> Result<(), ReadFailure> {
         .saturating_mul(97)
         .saturating_add(packages.len().saturating_sub(1));
     let mut edge_count = 0_usize;
-    let check = |estimate: usize, edge_count: usize| -> Result<(), ReadFailure> {
-        let edges = edge_count
+    let check = |projected_bytes: usize, projected_edges: usize| -> Result<(), ReadFailure> {
+        let edges = projected_edges
             .saturating_mul(29)
-            .saturating_add(edge_count.saturating_sub(1));
-        if estimate.saturating_add(edges) > MAX_INSPECT_RUST_BINARY_OUTPUT_BYTES {
+            .saturating_add(projected_edges.saturating_sub(1));
+        if projected_bytes.saturating_add(edges) > MAX_INSPECT_RUST_BINARY_OUTPUT_BYTES {
             return Err(ReadFailure::Resource(
                 ResourceKind::Transport,
                 "Dependency graph exceeds the complete report byte budget before expansion"
@@ -1105,23 +1124,58 @@ fn reject_keys(
 fn optional_u32(value: Option<&Value>, message: &str) -> Result<Option<u32>, ReadFailure> {
     match value {
         None => Ok(None),
-        Some(value) => nonnegative_safe_integer(value)
-            .and_then(|n| u32::try_from(n).ok())
-            .map(Some)
-            .ok_or_else(|| ReadFailure::Malformed(message.to_owned())),
+        Some(raw_value) => {
+            let integer = nonnegative_safe_integer(raw_value)
+                .ok_or_else(|| ReadFailure::Malformed(message.to_owned()))?;
+            let integer_u32 =
+                u32::try_from(integer).map_err(|_| ReadFailure::Malformed(message.to_owned()))?;
+            Ok(Some(integer_u32))
+        }
     }
 }
 
 fn nonnegative_safe_integer(value: &Value) -> Option<u64> {
     const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+    const MAX_SAFE_INTEGER_U64: u64 = 9_007_199_254_740_991;
+    const FRACTION_MASK: u64 = (1_u64 << 52) - 1;
+    const HIDDEN_BIT: u64 = 1_u64 << 52;
 
     let number = value.as_f64()?;
-    (number.is_finite() && number >= 0.0 && number.fract() == 0.0 && number <= MAX_SAFE_INTEGER)
-        .then_some(number as u64)
+    if !number.is_finite() || number < 0.0 || number.fract() != 0.0 || number > MAX_SAFE_INTEGER {
+        return None;
+    }
+    let bits = number.to_bits();
+    let exponent_field = (bits >> 52) & 0x7ff;
+    let significand_fraction = bits & FRACTION_MASK;
+    if exponent_field == 0 {
+        return (significand_fraction == 0).then_some(0);
+    }
+    let exponent = exponent_field.checked_sub(1023)?;
+    if exponent > 52 {
+        return None;
+    }
+    let fractional_bits = match u32::try_from(52 - exponent) {
+        Ok(fractional_bits) => fractional_bits,
+        Err(_) => return None,
+    };
+    let significand = HIDDEN_BIT | significand_fraction;
+    let fractional_mask = if fractional_bits == 0 {
+        0
+    } else {
+        (1_u64 << fractional_bits) - 1
+    };
+    if significand & fractional_mask != 0 {
+        return None;
+    }
+    let integer = significand >> fractional_bits;
+    (integer <= MAX_SAFE_INTEGER_U64).then_some(integer)
 }
 
-fn rustc_commit(bytes: &[u8], ranges: &[Range<usize>]) -> Result<Option<RustcCommit>, ReadFailure> {
-    let mut ranges = ranges.to_vec();
+fn rustc_commit(
+    bytes: &[u8],
+    source_ranges: &[Range<usize>],
+) -> Result<Option<RustcCommit>, ReadFailure> {
+    let mut ranges = source_ranges.to_vec();
     ranges.sort_by_key(|range| range.start);
     let mut merged: Vec<Range<usize>> = Vec::new();
     for range in ranges {
@@ -1148,13 +1202,14 @@ fn rustc_commit(bytes: &[u8], ranges: &[Range<usize>]) -> Result<Option<RustcCom
             let at = cursor + relative;
             let start = at + RUSTC_PREFIX.len();
             let end = start.saturating_add(40);
-            let hash = region.get(start..end);
-            if let Some(hash) = hash.filter(|hash| {
-                hash.iter()
+            let hash_candidate = region.get(start..end);
+            if let Some(hash_bytes) = hash_candidate.filter(|candidate_hash| {
+                candidate_hash
+                    .iter()
                     .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
                     && region.get(end) == Some(&b'/')
             }) {
-                let text = std::str::from_utf8(hash)
+                let text = std::str::from_utf8(hash_bytes)
                     .map_err(|_| ReadFailure::Malformed("rustc hash is not ASCII".to_owned()))?
                     .to_owned();
                 if seen.insert(text.clone()) {
@@ -1190,14 +1245,24 @@ fn checked_range(length: usize, offset: usize, size: usize) -> Option<Range<usiz
     let end = offset.checked_add(size)?;
     (end <= length).then_some(offset..end)
 }
+fn read_u32_as_usize(
+    bytes: &[u8],
+    at: usize,
+    little: bool,
+    label: &str,
+) -> Result<usize, ReadFailure> {
+    usize::try_from(read_u32(bytes, at, little)?)
+        .map_err(|_| ReadFailure::Malformed(format!("{label} exceeds the addressable range")))
+}
+
 fn read_u32(bytes: &[u8], at: usize, little: bool) -> Result<u32, ReadFailure> {
-    let raw: [u8; 4] = bytes
-        .get(
-            at..at
-                .checked_add(4)
-                .ok_or_else(|| ReadFailure::Malformed("Integer offset overflows".to_owned()))?,
-        )
-        .and_then(|slice| slice.try_into().ok())
+    let end = at
+        .checked_add(4)
+        .ok_or_else(|| ReadFailure::Malformed("Integer offset overflows".to_owned()))?;
+    let raw = bytes
+        .get(at..end)
+        .and_then(|slice| slice.first_chunk::<4>())
+        .copied()
         .ok_or_else(|| ReadFailure::Malformed("Native image structure is truncated".to_owned()))?;
     Ok(if little {
         u32::from_le_bytes(raw)
@@ -1206,13 +1271,13 @@ fn read_u32(bytes: &[u8], at: usize, little: bool) -> Result<u32, ReadFailure> {
     })
 }
 fn read_u64(bytes: &[u8], at: usize, little: bool) -> Result<u64, ReadFailure> {
-    let raw: [u8; 8] = bytes
-        .get(
-            at..at
-                .checked_add(8)
-                .ok_or_else(|| ReadFailure::Malformed("Integer offset overflows".to_owned()))?,
-        )
-        .and_then(|slice| slice.try_into().ok())
+    let end = at
+        .checked_add(8)
+        .ok_or_else(|| ReadFailure::Malformed("Integer offset overflows".to_owned()))?;
+    let raw = bytes
+        .get(at..end)
+        .and_then(|slice| slice.first_chunk::<8>())
+        .copied()
         .ok_or_else(|| ReadFailure::Malformed("Native image structure is truncated".to_owned()))?;
     Ok(if little {
         u64::from_le_bytes(raw)
@@ -1237,7 +1302,7 @@ fn limitations(
     if metadata.is_none() {
         result.push(if facts.names_limitation.is_some() { "The presence of .dep-v0 could not be determined because section names are unavailable." } else { "No .dep-v0 section was found. Absence of .dep-v0 does not mean the binary has no dependencies." }.to_owned());
     }
-    if let Some(version) = metadata.and_then(|metadata| metadata.format_version)
+    if let Some(version) = metadata.and_then(|metadata_entry| metadata_entry.format_version)
         && ![0, 1, 8].contains(&version)
     {
         let preceding = [0_u32, 1, 8]
@@ -1247,15 +1312,15 @@ fn limitations(
             .unwrap_or(0);
         result.push(format!("cargo-auditable format revision {version} is unknown. Its schema directs readers to interpret it using the highest known preceding revision ({preceding}); this specific revision has not been independently verified."));
     }
-    if metadata.is_some_and(|metadata| {
-        metadata
+    if metadata.is_some_and(|metadata_entry| {
+        metadata_entry
             .packages
             .iter()
             .any(|package| package.kind.is_none())
     }) {
         result.push("An omitted package kind is left null. The embedded format treats an omitted kind as runtime, and that default was not stored in the section.".to_owned());
     }
-    if metadata.is_some_and(|metadata| !metadata.cyclic_dependency_indices.is_empty()) {
+    if metadata.is_some_and(|metadata_entry| !metadata_entry.cyclic_dependency_indices.is_empty()) {
         result.push(
             "Dependency indices contain a cycle. The cycle is reported and was not traversed."
                 .to_owned(),

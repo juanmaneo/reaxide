@@ -94,10 +94,13 @@ fn valid_report(report: &ElectronFuseReport) -> bool {
     {
         return false;
     }
+    let Ok(sentinel_length) = u64::try_from(ELECTRON_FUSE_SENTINEL.len()) else {
+        return false;
+    };
     report.slices.iter().all(|slice| {
         slice.sentinels.iter().all(|wire| {
             wire.sentinel_offset
-                .checked_add(ELECTRON_FUSE_SENTINEL.len() as u64)
+                .checked_add(sentinel_length)
                 .is_some_and(|end| end <= report.artifact.bytes)
         })
     })

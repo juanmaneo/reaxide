@@ -14,7 +14,7 @@ use rea_domain::native::native_exports::{
 use super::hardening::{Mapping, PeHardeningFailure, PeImage, ZeroFill, read_pe_image};
 
 const EXPORT_DIRECTORY: usize = 0;
-const EXPORT_DIRECTORY_BYTES: usize = 40;
+const EXPORT_DIRECTORY_BYTES: u128 = 40;
 const MAXIMUM_NAME_BYTES: usize = 4096;
 const STRING_SCAN_CHUNK: usize = 256;
 const LIMITATIONS: [&str; 2] = [
@@ -93,7 +93,7 @@ pub(crate) fn parse_pe_exports(
     let mappings = MappingIndex::new(&image, signal)?;
     let header = mappings.map_range(
         u128::from(image.image_base) + u128::from(rva),
-        EXPORT_DIRECTORY_BYTES as u128,
+        EXPORT_DIRECTORY_BYTES,
         bytes,
     )?;
     let timestamp = read_u32(bytes, header + 4)?;
@@ -216,9 +216,22 @@ pub(crate) fn parse_pe_exports(
             && u64::from(function_rva) < directory_end
         {
             let remaining = directory_end - u64::from(function_rva);
-            let maximum_payload = usize::try_from(remaining.saturating_sub(1))
-                .unwrap_or(usize::MAX)
-                .min(MAXIMUM_NAME_BYTES);
+            let maximum_payload_u64 = u64::try_from(MAXIMUM_NAME_BYTES).map_err(|_| {
+                PeHardeningFailure::Malformed(
+                    "PE export-name limit exceeds the supported range".to_owned(),
+                )
+            })?;
+            let maximum_payload_bytes = remaining
+                .checked_sub(1)
+                .ok_or_else(|| {
+                    PeHardeningFailure::Malformed("PE forwarder range is empty".to_owned())
+                })?
+                .min(maximum_payload_u64);
+            let maximum_payload = usize::try_from(maximum_payload_bytes).map_err(|_| {
+                PeHardeningFailure::Malformed(
+                    "PE forwarder read limit exceeds the host range".to_owned(),
+                )
+            })?;
             match mapped_c_string(
                 &mappings,
                 bytes,
@@ -275,7 +288,10 @@ pub(crate) fn parse_pe_exports(
     }
 
     ensure_active(signal)?;
-    let coverage = coverage(issues.len(), function_count, exports.len());
+    let export_count = u32::try_from(exports.len()).map_err(|_| {
+        PeHardeningFailure::Malformed("PE export count exceeds the 32-bit result range".to_owned())
+    })?;
+    let coverage = coverage(issues.len(), function_count, export_count);
     Ok(NativeExports::Pe {
         artifact,
         architecture,
@@ -315,7 +331,7 @@ fn absent(artifact: InspectedArtifact, architecture: String, bits: u8) -> Native
     }
 }
 
-fn coverage(issues: usize, examined: u32, exports: usize) -> NativeExportsCoverage {
+fn coverage(issues: usize, examined: u32, exports: u32) -> NativeExportsCoverage {
     NativeExportsCoverage {
         status: if issues == 0 {
             NativeExportsCoverageStatus::Complete
@@ -326,7 +342,7 @@ fn coverage(issues: usize, examined: u32, exports: usize) -> NativeExportsCovera
             format!("{issues} export table issue(s) affect reported rows or metadata; see issues")
         }),
         examined_entries: examined,
-        exports: u32::try_from(exports).unwrap_or(u32::MAX),
+        exports,
     }
 }
 
@@ -379,11 +395,11 @@ impl MappingIndex {
             PeHardeningFailure::Malformed("PE mapping index allocation failed".to_owned())
         })?;
         for (index, mapping) in image.mappings.iter().enumerate() {
-            poll_periodically(signal, u32::try_from(index).unwrap_or(u32::MAX))?;
+            poll_periodically(signal, index)?;
             add_file_events(&mut events, *mapping)?;
         }
         for (index, zero_fill) in image.zero_fills.iter().enumerate() {
-            poll_periodically(signal, u32::try_from(index).unwrap_or(u32::MAX))?;
+            poll_periodically(signal, index)?;
             add_zero_events(&mut events, *zero_fill)?;
         }
         events.sort_unstable_by_key(|event| event.address);
@@ -396,19 +412,19 @@ impl MappingIndex {
         let mut active_zero_fills = 0usize;
         let mut index = 0usize;
         while index < events.len() {
-            poll_periodically(signal, u32::try_from(index).unwrap_or(u32::MAX))?;
+            poll_periodically(signal, index)?;
             let start = events[index].address;
             let mut next = index;
             while next < events.len() && events[next].address == start {
                 match events[next].kind {
                     MappingEventKind::FileStart(delta) => {
-                        let count = active_files.get(&delta).copied().unwrap_or(0);
-                        let count = count.checked_add(1).ok_or_else(|| {
+                        let active_count = active_files.get(&delta).copied().unwrap_or(0);
+                        let next_count = active_count.checked_add(1).ok_or_else(|| {
                             PeHardeningFailure::Malformed(
                                 "PE mapping overlap count overflows".to_owned(),
                             )
                         })?;
-                        active_files.insert(delta, count);
+                        active_files.insert(delta, next_count);
                     }
                     MappingEventKind::FileEnd(delta) => {
                         let count = active_files.get(&delta).copied().ok_or_else(|| {
@@ -443,7 +459,7 @@ impl MappingIndex {
                 break;
             };
             if start < end {
-                let state = if active_files.len() > 1
+                let span_state = if active_files.len() > 1
                     || (active_zero_fills > 0 && !active_files.is_empty())
                 {
                     Some(SpanState::Ambiguous)
@@ -455,16 +471,20 @@ impl MappingIndex {
                 } else {
                     None
                 };
-                if let Some(state) = state {
+                if let Some(new_state) = span_state {
                     if let Some(previous) = spans.last_mut()
                         && previous.end == start
-                        && previous.state == state
+                        && previous.state == new_state
                     {
                         previous.end = end;
                         index = next;
                         continue;
                     }
-                    spans.push(MappingSpan { start, end, state });
+                    spans.push(MappingSpan {
+                        start,
+                        end,
+                        state: new_state,
+                    });
                 }
             }
             index = next;
@@ -558,16 +578,15 @@ fn add_file_events(
         .address
         .checked_add(mapping.size)
         .ok_or_else(|| PeHardeningFailure::Malformed("PE mapping range overflows".to_owned()))?;
-    let delta = i128::try_from(mapping.offset)
-        .ok()
-        .and_then(|offset| {
-            i128::try_from(mapping.address)
-                .ok()
-                .and_then(|address| offset.checked_sub(address))
-        })
-        .ok_or_else(|| {
-            PeHardeningFailure::Malformed("PE mapping exceeds exact host precision".to_owned())
-        })?;
+    let signed_offset = i128::try_from(mapping.offset).map_err(|_| {
+        PeHardeningFailure::Malformed("PE mapping exceeds exact host precision".to_owned())
+    })?;
+    let signed_address = i128::try_from(mapping.address).map_err(|_| {
+        PeHardeningFailure::Malformed("PE mapping exceeds exact host precision".to_owned())
+    })?;
+    let delta = signed_offset.checked_sub(signed_address).ok_or_else(|| {
+        PeHardeningFailure::Malformed("PE mapping translation overflows".to_owned())
+    })?;
     events.push(MappingEvent {
         address: mapping.address,
         kind: MappingEventKind::FileStart(delta),
@@ -611,11 +630,14 @@ fn map_table(
     if count == 0 {
         return Ok(0);
     }
-    let size = u128::from(count)
-        .checked_mul(width as u128)
-        .ok_or_else(|| {
-            PeHardeningFailure::Malformed("PE export table size overflows".to_owned())
-        })?;
+    let table_width = u128::try_from(width).map_err(|_| {
+        PeHardeningFailure::Malformed(
+            "PE export table width exceeds the supported range".to_owned(),
+        )
+    })?;
+    let size = u128::from(count).checked_mul(table_width).ok_or_else(|| {
+        PeHardeningFailure::Malformed("PE export table size overflows".to_owned())
+    })?;
     mappings.map_range(
         u128::from(mappings.image_base) + u128::from(rva),
         size,
@@ -636,13 +658,15 @@ fn mapped_c_string(
         .checked_add(1)
         .ok_or_else(|| "Export string limit overflows".to_owned())?;
     let mut scanned = 0usize;
-    let mut output = materialize.then(String::new);
+    let mut materialized_output = materialize.then(String::new);
     while scanned < maximum_scanned {
         if signal.is_cancelled() {
             return Err("inspection was cancelled".to_owned());
         }
+        let scanned_offset =
+            u128::try_from(scanned).map_err(|_| "String range is not file mapped".to_owned())?;
         let cursor = address
-            .checked_add(scanned as u128)
+            .checked_add(scanned_offset)
             .ok_or_else(|| "String range is not file mapped".to_owned())?;
         let Some(span) = mappings.span_at(cursor) else {
             return Err("String range is not file mapped".to_owned());
@@ -651,8 +675,15 @@ fn mapped_c_string(
             return Err("Virtual span has ambiguous or noncontiguous file mappings".to_owned());
         };
         let offset = mapped_offset(cursor, delta).map_err(|error| error.to_string())?;
-        let available = usize::try_from(span.end - cursor).unwrap_or(usize::MAX);
-        let chunk_length = available.min(maximum_scanned - scanned);
+        let span_length = span
+            .end
+            .checked_sub(cursor)
+            .ok_or_else(|| "String range is not file mapped".to_owned())?;
+        let remaining_scan = maximum_scanned - scanned;
+        let remaining_scan_u128 = u128::try_from(remaining_scan)
+            .map_err(|_| "String scan allowance is invalid".to_owned())?;
+        let chunk_length = usize::try_from(span_length.min(remaining_scan_u128))
+            .map_err(|_| "String range is not addressable".to_owned())?;
         let file_end = offset
             .checked_add(chunk_length)
             .ok_or_else(|| "PE mapped range is invalid".to_owned())?;
@@ -678,16 +709,18 @@ fn mapped_c_string(
                         hex(u64::from(rva))
                     ));
                 }
-                if let Some(output) = output.as_mut() {
+                if let Some(output_buffer) = materialized_output.as_mut() {
                     payload
                         .iter()
-                        .for_each(|byte| output.push(char::from(*byte)));
-                    return Ok(Some(std::mem::take(output)));
+                        .for_each(|byte| output_buffer.push(char::from(*byte)));
+                    return Ok(Some(std::mem::take(output_buffer)));
                 }
                 return Ok(None);
             }
-            if let Some(output) = output.as_mut() {
-                chunk.iter().for_each(|byte| output.push(char::from(*byte)));
+            if let Some(output_buffer) = materialized_output.as_mut() {
+                chunk
+                    .iter()
+                    .for_each(|byte| output_buffer.push(char::from(*byte)));
             }
             at = end;
         }
@@ -701,12 +734,11 @@ fn mapped_c_string(
 }
 
 fn table_entry_offset(base: usize, index: u32, width: usize) -> Result<usize, PeHardeningFailure> {
-    let relative = usize::try_from(index)
-        .ok()
-        .and_then(|index| index.checked_mul(width))
-        .ok_or_else(|| {
-            PeHardeningFailure::Malformed("PE export table index overflows".to_owned())
-        })?;
+    let table_index = usize::try_from(index)
+        .map_err(|_| PeHardeningFailure::Malformed("PE export table index overflows".to_owned()))?;
+    let relative = table_index.checked_mul(width).ok_or_else(|| {
+        PeHardeningFailure::Malformed("PE export table index overflows".to_owned())
+    })?;
     base.checked_add(relative)
         .ok_or_else(|| PeHardeningFailure::Malformed("PE export table offset overflows".to_owned()))
 }
@@ -736,12 +768,15 @@ fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, PeHardeningFailure> {
 }
 
 fn mapped_offset(address: u128, delta: i128) -> Result<usize, PeHardeningFailure> {
-    i128::try_from(address)
-        .ok()
-        .and_then(|address| address.checked_add(delta))
-        .and_then(|offset| u128::try_from(offset).ok())
-        .and_then(|offset| usize::try_from(offset).ok())
-        .ok_or_else(|| PeHardeningFailure::Malformed("PE mapped offset is invalid".to_owned()))
+    let signed_address = i128::try_from(address)
+        .map_err(|_| PeHardeningFailure::Malformed("PE mapped offset is invalid".to_owned()))?;
+    let signed_offset = signed_address
+        .checked_add(delta)
+        .ok_or_else(|| PeHardeningFailure::Malformed("PE mapped offset is invalid".to_owned()))?;
+    let unsigned_offset = u128::try_from(signed_offset)
+        .map_err(|_| PeHardeningFailure::Malformed("PE mapped offset is invalid".to_owned()))?;
+    usize::try_from(unsigned_offset)
+        .map_err(|_| PeHardeningFailure::Malformed("PE mapped offset is invalid".to_owned()))
 }
 
 fn hex(value: u64) -> String {
@@ -760,15 +795,26 @@ fn ensure_active(signal: &CancellationSignal) -> Result<(), PeHardeningFailure> 
     }
 }
 
-fn poll_periodically(signal: &CancellationSignal, index: u32) -> Result<(), PeHardeningFailure> {
-    if index.is_multiple_of(1024) {
+fn poll_periodically(
+    signal: &CancellationSignal,
+    index: impl TryInto<u64>,
+) -> Result<(), PeHardeningFailure> {
+    let poll_index = index.try_into().map_err(|_| {
+        PeHardeningFailure::Malformed("PE export index exceeds the polling range".to_owned())
+    })?;
+    if poll_index.is_multiple_of(1024) {
         ensure_active(signal)?;
     }
     Ok(())
 }
 
 fn check_declared_row_budget(count: u32, label: &str) -> Result<(), PeExportsFailure> {
-    if usize::try_from(count).unwrap_or(usize::MAX) > MAX_NATIVE_EXPORT_ROWS {
+    let maximum_rows = u64::try_from(MAX_NATIVE_EXPORT_ROWS).map_err(|_| {
+        PeExportsFailure::Malformed(
+            "PE export row allowance exceeds the supported range".to_owned(),
+        )
+    })?;
+    if u64::from(count) > maximum_rows {
         return Err(PeExportsFailure::Limit {
             boundary: PeExportsLimitBoundary::Rows,
             message: format!(

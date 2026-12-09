@@ -332,7 +332,7 @@ impl AnalysisError {
     ) -> AnalysisErrorProjection {
         let composed = self;
         let error = composed.resolved();
-        let diagnostics = error
+        let projected_diagnostics = error
             .cleanup_chain()
             .find(|node| node.0.diagnostics.is_some() || node.0.cleanup_primary.is_none())
             .and_then(|source| source.diagnostics_for(lifetime));
@@ -360,24 +360,30 @@ impl AnalysisError {
             underlying
         };
         let primary_details = primary.primary_details();
-        let publication = composed
+        let workflow_publication = composed
             .0
             .workflow_unknown_publication
             .as_ref()
             .or(primary.0.workflow_unknown_publication.as_ref());
 
-        let mut details = primary_details.clone().unwrap_or_default();
-        if let Some(publication) = publication {
+        let mut details = match primary_details.clone() {
+            Some(existing_details) => existing_details,
+            None => serde_json::Map::new(),
+        };
+        if let Some(publication_value) = workflow_publication {
             details.insert(
                 "workflow_unknown_publication".into(),
-                publication.to_value(lifetime),
+                publication_value.to_value(lifetime),
             );
         }
         if let Some(limit) = &primary.0.limit {
             details.insert("limit".into(), limit.to_value(lifetime));
         }
-        if let Some(diagnostics) = diagnostics {
-            details.insert("diagnostics".into(), Value::Object(diagnostics.clone()));
+        if let Some(diagnostics_value) = projected_diagnostics {
+            details.insert(
+                "diagnostics".into(),
+                Value::Object(diagnostics_value.clone()),
+            );
             if let Some(provider) = primary_details.as_ref().and_then(|d| d.get("diagnostics")) {
                 details.insert("provider_diagnostics".into(), provider.clone());
             }
@@ -418,7 +424,9 @@ impl AnalysisError {
             remediation_action.push_str(&retry.remediation());
         }
         if lifetime == CallerLifetime::Continuing
-            && publication.is_some_and(|publication| publication.evidence_retention.is_retained())
+            && workflow_publication.is_some_and(|retained_publication| {
+                retained_publication.evidence_retention.is_retained()
+            })
         {
             remediation_action.push_str(" Use get_evidence_bundle with the Evidence ID in details.workflow_unknown_publication to retrieve the completed result; use list_unknowns to inspect recorded questions. Publication stopped at the reported index; later questions were not checked in this attempt.");
         }

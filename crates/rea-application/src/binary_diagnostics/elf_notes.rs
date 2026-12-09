@@ -19,7 +19,7 @@ use rea_domain::providers::ProviderIdentity;
 use rea_native::elf::ElfNotesProvider;
 use serde_json::Value;
 
-use crate::evidence::complete_provider_evidence;
+use crate::evidence::{checked_machine_architecture, complete_provider_evidence};
 
 /// Public operation name.
 pub const OPERATION: &str = "inspect_elf_notes";
@@ -124,9 +124,12 @@ fn evidence(
         path: report.artifact.path.clone(),
         sha256: report.artifact.sha256,
         format: SubjectFormat::Elf,
-        architecture: u16::try_from(report.machine)
-            .ok()
-            .and_then(BinaryArchitecture::from_elf_machine),
+        architecture: checked_machine_architecture(
+            report.machine,
+            BinaryArchitecture::from_elf_machine,
+            OPERATION,
+            MALFORMED_OUTPUT,
+        )?,
     };
     Evidence::create(Some(&target), &provider.to_evidence_provider(), observation)
         .map_err(|error| AnalysisError::evidence_integrity(error.to_string()))
@@ -138,10 +141,16 @@ fn valid_report(report: &ElfNotes, input: &InspectElfNotesInput) -> bool {
     let inside =
         |range: &ElfFileRange| u64::from(range.offset) + u64::from(range.bytes) <= artifact_bytes;
     let coverage = &report.coverage;
+    let Ok(examined_entries) = usize::try_from(coverage.examined_entries) else {
+        return false;
+    };
+    let Ok(examined_tables) = usize::try_from(coverage.examined_tables) else {
+        return false;
+    };
     artifact_bytes <= input.max_file_bytes
         && u64::from(coverage.examined_entries) <= input.max_entries
-        && report.entries.len() == coverage.examined_entries as usize
-        && report.tables.len() == coverage.examined_tables as usize
+        && report.entries.len() == examined_entries
+        && report.tables.len() == examined_tables
         && report.tables.iter().all(|table| inside(&table.location))
         && report
             .entries

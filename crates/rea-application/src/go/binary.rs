@@ -102,19 +102,18 @@ fn evidence(
     let result = serde_json::to_value(report).map_err(malformed)?;
     let mut observation = EvidenceObservation::new(OPERATION, parameters, result);
     observation.limitations = report.limitations.clone();
-    observation.locations = std::iter::once(EvidenceLocation::ArtifactPath {
+    let mut locations = vec![EvidenceLocation::ArtifactPath {
         path: report.artifact.path.clone(),
-    })
-    .chain(
-        report
-            .build_info
-            .as_ref()
-            .map(|info| EvidenceLocation::FileOffsetRange {
-                start: info.header_offset as u64,
-                end: info.header_offset as u64 + 32,
-            }),
-    )
-    .collect();
+    }];
+    if let Some(info) = report.build_info.as_ref() {
+        let start = u64::try_from(info.header_offset)
+            .map_err(|_| AnalysisError::output(OPERATION, MALFORMED_OUTPUT))?;
+        let end = start
+            .checked_add(32)
+            .ok_or_else(|| AnalysisError::output(OPERATION, MALFORMED_OUTPUT))?;
+        locations.push(EvidenceLocation::FileOffsetRange { start, end });
+    }
+    observation.locations = locations;
     let target = EvidenceSubjectTarget {
         path: report.artifact.path.clone(),
         sha256: report.artifact.sha256,

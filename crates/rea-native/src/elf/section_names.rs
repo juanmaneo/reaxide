@@ -81,13 +81,20 @@ pub(crate) fn decode_elf_section_name_table(
     }
     .ok_or_else(malformed_header)?;
     let expected = match maximum_decoded_bytes {
-        Some(maximum) if declared <= maximum => usize::try_from(declared).ok(),
-        _ => None,
-    }
-    .ok_or(SectionNameTableFailure::Limit {
-        required_bytes: declared,
-    })?;
-    let payload = bytes.get(header_bytes..).unwrap_or_default();
+        Some(maximum) if declared <= maximum => {
+            usize::try_from(declared).map_err(|_| SectionNameTableFailure::Limit {
+                required_bytes: declared,
+            })?
+        }
+        _ => {
+            return Err(SectionNameTableFailure::Limit {
+                required_bytes: declared,
+            });
+        }
+    };
+    let Some(payload) = bytes.get(header_bytes..) else {
+        return Err(malformed_header());
+    };
     let max_output = expected.max(1);
     let decoded = if compression_type == ELFCOMPRESS_ZSTD {
         decompress_zstd(payload, max_output)
@@ -154,7 +161,9 @@ fn inflate_zlib(payload: &[u8], max_output: usize) -> Result<Vec<u8>, String> {
         }
         .to_owned());
     }
-    let mut input = payload.get(2..).unwrap_or_default();
+    let Some(mut input) = payload.get(2..) else {
+        return Err(UNEXPECTED_END.to_owned());
+    };
     let mut inflater = Decompress::new(false);
     let mut out = Vec::new();
     loop {
@@ -165,8 +174,16 @@ fn inflate_zlib(payload: &[u8], max_output: usize) -> Result<Vec<u8>, String> {
         let status = inflater
             .decompress_vec(input, &mut out, FlushDecompress::None)
             .map_err(|_| "invalid compressed data".to_owned())?;
-        let consumed = usize::try_from(inflater.total_in() - in_before).unwrap_or(usize::MAX);
-        input = input.get(consumed..).unwrap_or_default();
+        let consumed_bytes = inflater
+            .total_in()
+            .checked_sub(in_before)
+            .ok_or_else(|| "invalid compressed input offset".to_owned())?;
+        let consumed = usize::try_from(consumed_bytes)
+            .map_err(|_| "compressed input offset exceeds host precision".to_owned())?;
+        let Some(remaining_input) = input.get(consumed..) else {
+            return Err("invalid compressed input offset".to_owned());
+        };
+        input = remaining_input;
         if out.len() > max_output {
             return Err(output_too_large(max_output));
         }
@@ -247,15 +264,16 @@ fn classify_zstd(error: &FrameDecoderError, input_exhausted: bool) -> ZstdStop {
 fn decompress_zstd(payload: &[u8], max_output: usize) -> Result<Vec<u8>, String> {
     let mut input = payload;
     let mut out = Vec::new();
-    let collect = |decoder: &mut FrameDecoder, out: &mut Vec<u8>| -> Result<(), String> {
-        if decoder.can_collect() > max_output.saturating_sub(out.len()) {
-            return Err(output_too_large(max_output));
-        }
-        decoder
-            .collect_to_writer(out)
-            .map(drop)
-            .map_err(|_| zstd_error::CORRUPTION.to_owned())
-    };
+    let collect =
+        |decoder: &mut FrameDecoder, decoded_output: &mut Vec<u8>| -> Result<(), String> {
+            if decoder.can_collect() > max_output.saturating_sub(decoded_output.len()) {
+                return Err(output_too_large(max_output));
+            }
+            decoder
+                .collect_to_writer(decoded_output)
+                .map(drop)
+                .map_err(|_| zstd_error::CORRUPTION.to_owned())
+        };
     while !input.is_empty() {
         let mut decoder = FrameDecoder::new();
         decoder.set_max_window_size(ZSTD_MAX_WINDOW_BYTES);
@@ -265,16 +283,13 @@ fn decompress_zstd(payload: &[u8], max_output: usize) -> Result<Vec<u8>, String>
                 length,
                 ..
             })) => {
-                match usize::try_from(length)
-                    .ok()
-                    .and_then(|length| input.get(length..))
-                {
-                    Some(rest) => {
-                        input = rest;
-                        continue;
-                    }
-                    None => break,
-                }
+                let skip_length =
+                    usize::try_from(length).map_err(|_| zstd_error::CORRUPTION.to_owned())?;
+                let Some(remaining_input) = input.get(skip_length..) else {
+                    return Err(zstd_error::CORRUPTION.to_owned());
+                };
+                input = remaining_input;
+                continue;
             }
             Err(error) => match classify_zstd(&error, input.is_empty()) {
                 ZstdStop::Truncated => break,
@@ -345,9 +360,17 @@ pub(crate) fn observe_string_table_entry(
     let Some(rest) = table.get(offset..).filter(|rest| !rest.is_empty()) else {
         return StringTableEntry::Outside;
     };
-    let window = rest.get(..maximum_bytes).unwrap_or(rest);
+    let window = match rest.get(..maximum_bytes) {
+        Some(window) => window,
+        None => rest,
+    };
     match window.iter().position(|&byte| byte == 0) {
-        Some(end) => StringTableEntry::Terminated(window.get(..end).unwrap_or_default()),
+        Some(end) => match window.get(..end) {
+            Some(entry) => StringTableEntry::Terminated(entry),
+            None => StringTableEntry::Truncated {
+                examined_bytes: window.len(),
+            },
+        },
         None => StringTableEntry::Truncated {
             examined_bytes: window.len(),
         },

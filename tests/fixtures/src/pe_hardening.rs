@@ -59,9 +59,9 @@ pub fn pe_hardening_fixture(
     bytes[section + 20..section + 24].copy_from_slice(&data_offset_field.to_le_bytes());
     bytes[data_offset..data_offset + 4].copy_from_slice(&config_size.to_le_bytes());
     let guard_flags_offset = if bits == 64 { 144 } else { 88 };
-    if let Some(guard_flags) = guard_flags {
+    if let Some(selected_guard_flags) = guard_flags {
         bytes[data_offset + guard_flags_offset..data_offset + guard_flags_offset + 4]
-            .copy_from_slice(&guard_flags.to_le_bytes());
+            .copy_from_slice(&selected_guard_flags.to_le_bytes());
     }
     bytes
 }

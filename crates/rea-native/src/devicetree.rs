@@ -559,7 +559,7 @@ fn parse_devicetree(
                     Some(parent_index) => Some(
                         nodes
                             .get(parent_index)
-                            .map(|parent| parent.path.clone())
+                            .map(|selected_parent| selected_parent.path.clone())
                             .ok_or_else(|| {
                                 DevicetreeFailure::malformed("Invalid FDT node parent")
                             })?,
@@ -1105,10 +1105,10 @@ fn property_index(
 fn property_for<'a>(
     nodes: &'a [DevicetreeNode],
     property_indices: &[HashMap<String, usize>],
-    node_index: Option<usize>,
+    selected_node_index: Option<usize>,
     name: &str,
 ) -> Option<&'a DevicetreeProperty> {
-    let node_index = node_index?;
+    let node_index = selected_node_index?;
     let property_index = property_index(property_indices, node_index, name)?;
     nodes.get(node_index)?.properties.get(property_index)
 }

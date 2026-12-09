@@ -80,7 +80,9 @@ pub fn parse_elf_hardening(
     admit_declared_ranges(bytes, &directory).map_err(ElfHardeningFailure::from_image)?;
     let class = directory.class;
     let header_width = u64::from(class.program_header_bytes());
-    let property_alignment = class.word_bytes() as u64;
+    let property_alignment = u64::try_from(class.word_bytes()).map_err(|_| {
+        ElfHardeningFailure::malformed("ELF property alignment exceeds exact host precision")
+    })?;
 
     let programs: Vec<&ProgramRecord> = directory
         .programs

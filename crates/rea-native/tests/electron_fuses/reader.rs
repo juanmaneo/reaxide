@@ -24,13 +24,18 @@ fn elf_with_wire(offset: usize, wire: &[u8]) -> Vec<u8> {
 
 fn universal_macho_with_slice(slice: &[u8]) -> Vec<u8> {
     let slice_offset = 32_u32;
-    let mut image = vec![0_u8; slice_offset as usize];
+    let mut image =
+        vec![0_u8; usize::try_from(slice_offset).expect("fixture slice offset fits usize")];
     image[..4].copy_from_slice(&[0xca, 0xfe, 0xba, 0xbe]);
     image[4..8].copy_from_slice(&1_u32.to_be_bytes());
     image[8..12].copy_from_slice(&0x0100_0007_u32.to_be_bytes());
     image[12..16].copy_from_slice(&3_u32.to_be_bytes());
     image[16..20].copy_from_slice(&slice_offset.to_be_bytes());
-    image[20..24].copy_from_slice(&(slice.len() as u32).to_be_bytes());
+    image[20..24].copy_from_slice(
+        &u32::try_from(slice.len())
+            .expect("fixture slice size fits u32")
+            .to_be_bytes(),
+    );
     image[24..28].copy_from_slice(&2_u32.to_be_bytes());
     image.extend_from_slice(slice);
     image
@@ -55,7 +60,10 @@ fn reads_a_stable_elf_and_reports_the_exact_wire_and_identity() {
         report.artifact.sha256,
         rea_domain::digest::Sha256Digest::of(&bytes)
     );
-    assert_eq!(report.artifact.bytes, bytes.len() as u64);
+    assert_eq!(
+        report.artifact.bytes,
+        u64::try_from(bytes.len()).expect("fixture artifact size fits u64")
+    );
     assert_eq!(report.artifact.format, FuseFormat::Elf);
     assert_eq!(report.slices.len(), 1);
     assert_eq!(report.slices[0].sentinel_count, 1);
@@ -190,5 +198,8 @@ fn sentinel_search_retains_the_overlap_across_a_read_window() {
         .unwrap();
 
     assert_eq!(report.slices[0].sentinel_count, 1);
-    assert_eq!(report.slices[0].sentinels[0].sentinel_offset, offset as u64);
+    assert_eq!(
+        report.slices[0].sentinels[0].sentinel_offset,
+        u64::try_from(offset).expect("fixture sentinel offset fits u64")
+    );
 }

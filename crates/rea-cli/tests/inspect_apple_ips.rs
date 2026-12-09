@@ -28,9 +28,9 @@ fn reports_crash_facts_and_valid_evidence_through_the_public_cli() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("report.ips");
     fs::write(&path, fixture::apple_ips_fixture()).unwrap();
-    let path = path.to_str().unwrap();
+    let selected_path = path.to_str().unwrap();
 
-    let output = rea(&["inspect-apple-ips", path, "--json"]);
+    let output = rea(&["inspect-apple-ips", selected_path, "--json"]);
     let value = document(&output, 0);
     let evidence: Evidence = serde_json::from_value(value.clone()).unwrap();
     evidence.verify().unwrap();
@@ -41,7 +41,7 @@ fn reports_crash_facts_and_valid_evidence_through_the_public_cli() {
         value["normalized_result"]["classification"]["status"],
         "unclassified"
     );
-    assert_eq!(value["subject"]["local_path"], path);
+    assert_eq!(value["subject"]["local_path"], selected_path);
 }
 
 #[test]

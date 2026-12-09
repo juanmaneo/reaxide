@@ -430,14 +430,14 @@ fn nx_row_locates_stack_flags_and_keeps_an_absent_stack_unknown() {
         ..ElfOptions::default()
     });
     let stack_report = parse(&with_stack);
-    let nx = row_for(&stack_report, BinaryHardeningProperty::Nx);
+    let stack_nx = row_for(&stack_report, BinaryHardeningProperty::Nx);
     assert_eq!(
-        nx.state,
+        stack_nx.state,
         BinaryHardeningState::Enabled,
         "a PT_GNU_STACK header without PF_X establishes a non-executable stack",
     );
     assert_eq!(
-        nx.location,
+        stack_nx.location,
         Some(ElfFileRange {
             offset: u32::try_from(with_stack.stack_flags_offset.expect("stack header exists"))
                 .expect("stack flag location fits ELF evidence range"),
@@ -448,14 +448,15 @@ fn nx_row_locates_stack_flags_and_keeps_an_absent_stack_unknown() {
 
     let without_stack = fixture(ElfOptions::default());
     let absent_stack_report = parse(&without_stack);
-    let nx = row_for(&absent_stack_report, BinaryHardeningProperty::Nx);
+    let absent_stack_nx = row_for(&absent_stack_report, BinaryHardeningProperty::Nx);
     assert_eq!(
-        nx.state,
+        absent_stack_nx.state,
         BinaryHardeningState::Unknown,
         "an absent PT_GNU_STACK does not apply an architecture default",
     );
     assert!(
-        nx.note
+        absent_stack_nx
+            .note
             .as_deref()
             .expect("unknown absent-stack row explains the Linux default limitation")
             .contains("This inspection does not apply that default"),

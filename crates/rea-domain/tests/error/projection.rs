@@ -75,9 +75,9 @@ fn projects_nested_workflow_publication_recovery_for_the_actual_caller_lifetime(
         ),
     );
     let child_of = |projected: &Value| {
-        let child = projected["details"]["diagnostics"]["child"].clone();
-        assert_eq!(checker::validate(&child), Ok(()));
-        child
+        let child_projection = projected["details"]["diagnostics"]["child"].clone();
+        assert_eq!(checker::validate(&child_projection), Ok(()));
+        child_projection
     };
     let continuing_child = child_of(&continuing(&error));
     assert_matches(
@@ -568,10 +568,10 @@ fn preserves_detached_actionable_diagnostics() {
             json!({"operation": "health"}),
         ),
     ];
-    for (error, mut expected) in errors {
-        let error = error.with_diagnostics(object(diagnostics.clone()));
+    for (base_error, mut expected) in errors {
+        let error_with_diagnostics = base_error.with_diagnostics(object(diagnostics.clone()));
         expected["diagnostics"] = diagnostics.clone();
-        assert_matches(&continuing(&error)["details"], &expected);
+        assert_matches(&continuing(&error_with_diagnostics)["details"], &expected);
     }
 }
 
@@ -993,9 +993,9 @@ fn states_continuing_session_guidance_only_to_a_continuing_caller() {
             )),
         ),
     ];
-    for error in errors {
-        let error = error.with_continuing_caller_guidance(continuing_only());
-        let continuing_projection = continuing(&error);
+    for base_error in errors {
+        let error_with_guidance = base_error.with_continuing_caller_guidance(continuing_only());
+        let continuing_projection = continuing(&error_with_guidance);
         assert_matches(
             &continuing_projection,
             &json!({
@@ -1004,7 +1004,7 @@ fn states_continuing_session_guidance_only_to_a_continuing_caller() {
             }),
         );
         assert_matches(
-            &invocation(&error),
+            &invocation(&error_with_guidance),
             &json!({
                 "code": continuing_projection["code"],
                 "message": "Only this request stopped.",
@@ -1012,11 +1012,11 @@ fn states_continuing_session_guidance_only_to_a_continuing_caller() {
             }),
         );
         assert_eq!(
-            error.user_message(CallerLifetime::Invocation),
+            error_with_guidance.user_message(CallerLifetime::Invocation),
             "Only this request stopped."
         );
         assert_eq!(
-            error.remediation_action(CallerLifetime::Invocation),
+            error_with_guidance.remediation_action(CallerLifetime::Invocation),
             "Rerun with a longer launch deadline."
         );
     }

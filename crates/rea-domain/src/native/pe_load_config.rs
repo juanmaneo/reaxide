@@ -57,11 +57,13 @@ impl InspectPeLoadConfigInput {
         );
         object.finish()?;
         match (path, max_file_bytes, max_callbacks) {
-            (Some(path), Some(max_file_bytes), Some(max_callbacks)) => Ok(Self {
-                path,
-                max_file_bytes,
-                max_callbacks,
-            }),
+            (Some(admitted_path), Some(admitted_max_file_bytes), Some(admitted_max_callbacks)) => {
+                Ok(Self {
+                    path: admitted_path,
+                    max_file_bytes: admitted_max_file_bytes,
+                    max_callbacks: admitted_max_callbacks,
+                })
+            }
             _ => Err(Vec::new()),
         }
     }

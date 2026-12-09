@@ -101,10 +101,9 @@ impl FuseWire {
         let Some((&wire_version, rest)) = after_sentinel.split_first() else {
             return Self::truncated(sentinel_offset, None, None);
         };
-        let Some(&declared) = rest.first() else {
+        let Some((&declared, body)) = rest.split_first() else {
             return Self::truncated(sentinel_offset, Some(wire_version), None);
         };
-        let body = rest.get(1..).unwrap_or_default();
         let present = body.len().min(usize::from(declared));
         let fuses = body
             .iter()
@@ -477,14 +476,18 @@ pub fn validate_report(report: &ElectronFuseReport) -> Result<(), FuseReportVali
                 "Sentinel count does not match the reported sentinels.",
             ));
         }
-        let end = slice.file_offset.checked_add(slice.size);
-        if slice.file_offset > bytes || end.is_none_or(|end| end > bytes) {
+        let Some(slice_end) = slice.file_offset.checked_add(slice.size) else {
+            return Err(FuseReportValidationError::new(
+                path.clone(),
+                "Slice range extends outside the selected artifact.",
+            ));
+        };
+        if slice.file_offset > bytes || slice_end > bytes {
             return Err(FuseReportValidationError::new(
                 path.clone(),
                 "Slice range extends outside the selected artifact.",
             ));
         }
-        let slice_end = end.unwrap_or(bytes);
         for (sentinel_index, wire) in slice.sentinels.iter().enumerate() {
             validate_wire(
                 wire,
@@ -541,19 +544,30 @@ fn validate_wire(
     slice_end: u64,
     path: &str,
 ) -> Result<(), FuseReportValidationError> {
-    let sentinel_end = wire
-        .sentinel_offset
-        .checked_add(ELECTRON_FUSE_SENTINEL.len() as u64);
-    let Some(sentinel_end) = sentinel_end else {
+    let sentinel_length =
+        u64::try_from(ELECTRON_FUSE_SENTINEL.len()).map_err(|_length_overflow| {
+            FuseReportValidationError::new(path, "Sentinel range overflows.")
+        })?;
+    let sentinel_end_result = wire.sentinel_offset.checked_add(sentinel_length);
+    let Some(sentinel_end) = sentinel_end_result else {
         return Err(FuseReportValidationError::new(
             path,
             "Sentinel range overflows.",
         ));
     };
+    let fuse_bytes = match u64::try_from(wire.fuses.len()) {
+        Ok(bytes) => bytes,
+        Err(_length_overflow) => {
+            return Err(FuseReportValidationError::new(
+                path,
+                "Reported wire header or fuse bytes extend outside the slice.",
+            ));
+        }
+    };
     let wire_end = sentinel_end
         .checked_add(u64::from(wire.wire_version.is_some()))
         .and_then(|end| end.checked_add(u64::from(wire.declared_length.is_some())))
-        .and_then(|end| end.checked_add(u64::try_from(wire.fuses.len()).ok()?));
+        .and_then(|end| end.checked_add(fuse_bytes));
     if wire.sentinel_offset < slice_start || sentinel_end > slice_end {
         return Err(FuseReportValidationError::new(
             format!("{path}.sentinel_offset"),

@@ -112,8 +112,8 @@ impl fmt::Display for UsageError {
     }
 }
 
-fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Request, UsageError> {
-    let first = args.next().ok_or(UsageError::MissingTask)?;
+fn parse(mut arguments: impl Iterator<Item = OsString>) -> Result<Request, UsageError> {
+    let first = arguments.next().ok_or(UsageError::MissingTask)?;
     let Some(name) = first.to_str() else {
         return Err(UsageError::UnknownTask(
             first.to_string_lossy().into_owned(),
@@ -123,7 +123,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Request, UsageError
         return Ok(Request::Help);
     }
     let task = Task::from_name(name).ok_or_else(|| UsageError::UnknownTask(name.to_owned()))?;
-    let args: Vec<OsString> = args.collect();
+    let args: Vec<OsString> = arguments.collect();
     if task == Task::Ci && !args.is_empty() {
         return Err(UsageError::UnexpectedArgs(task));
     }
@@ -237,7 +237,7 @@ fn run(task: Task, extra: Vec<OsString>) -> Result<(), RunError> {
     // `cargo run` sets CARGO to the toolchain's cargo, keeping nested runs on the pinned toolchain.
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    if task == Task::Coverage && !has_coverage_tool(&cargo, &root) {
+    if task == Task::Coverage && !has_coverage_tool(&cargo, &root)? {
         return Err(RunError::MissingCoverageTool);
     }
     for step in steps(task, extra) {
@@ -246,14 +246,15 @@ fn run(task: Task, extra: Vec<OsString>) -> Result<(), RunError> {
     Ok(())
 }
 
-fn has_coverage_tool(cargo: &OsStr, root: &Path) -> bool {
-    Command::new(cargo)
+fn has_coverage_tool(cargo: &OsStr, root: &Path) -> Result<bool, RunError> {
+    let status = Command::new(cargo)
         .args(["llvm-cov", "--version"])
         .current_dir(root)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .is_ok_and(|status| status.success())
+        .map_err(RunError::Spawn)?;
+    Ok(status.success())
 }
 
 fn run_step(cargo: &OsStr, root: &Path, step: &Step) -> Result<(), RunError> {
@@ -262,7 +263,10 @@ fn run_step(cargo: &OsStr, root: &Path, step: &Step) -> Result<(), RunError> {
     let mut command = Command::new(cargo);
     command.args(&step.args).current_dir(root);
     if step.deny_rustdoc_warnings {
-        let mut flags = env::var_os("RUSTDOCFLAGS").unwrap_or_default();
+        let mut flags = match env::var_os("RUSTDOCFLAGS") {
+            Some(flags) => flags,
+            None => OsString::new(),
+        };
         if !flags.is_empty() {
             flags.push(" ");
         }

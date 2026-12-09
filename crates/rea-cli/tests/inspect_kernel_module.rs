@@ -16,11 +16,11 @@ use rea_test_fixtures::kernel_module::{
 };
 use serde_json::{Value, json};
 
-fn rea(arguments: &[&str], cwd: Option<&Path>) -> Output {
+fn rea(arguments: &[&str], working_directory: Option<&Path>) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_rea"));
     command.args(arguments);
-    if let Some(cwd) = cwd {
-        command.current_dir(cwd);
+    if let Some(directory_path) = working_directory {
+        command.current_dir(directory_path);
     }
     command.output().unwrap()
 }

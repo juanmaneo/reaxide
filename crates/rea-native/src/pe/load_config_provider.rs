@@ -18,7 +18,7 @@ use serde_json::{Map, Value};
 
 use crate::artifact_read::{ReadSubject, invalid_format, read_failure};
 
-use super::load_config::{PeLoadConfigFailure, parse_pe_load_config};
+use super::load_config::{PeLoadConfigFailure, PeLoadConfigLimit, parse_pe_load_config};
 
 const OPERATION: &str = "inspect_pe_load_config";
 
@@ -89,7 +89,10 @@ fn parse_failure(failure: PeLoadConfigFailure, input: &InspectPeLoadConfigInput)
             limits.insert("max_file_bytes".into(), Value::from(input.max_file_bytes));
             limits.insert("max_callbacks".into(), Value::from(input.max_callbacks));
             limits.insert("allowance".into(), Value::from(allowance));
-            limits.insert("limit".into(), Value::from("callbacks"));
+            let limit_name = match limit {
+                PeLoadConfigLimit::Callbacks => "callbacks",
+            };
+            limits.insert("limit".into(), Value::from(limit_name));
             let remediation = if input.max_callbacks >= MAX_INSPECT_PE_LOAD_CONFIG_CALLBACKS {
                 format!(
                     "The image exceeds the {MAX_INSPECT_PE_LOAD_CONFIG_CALLBACKS}-callback ceiling; select a smaller artifact."
@@ -101,7 +104,6 @@ fn parse_failure(failure: PeLoadConfigFailure, input: &InspectPeLoadConfigInput)
                 )
             };
             let recovery = ResourceConstraintRecovery::non_retryable(remediation);
-            let _ = limit;
             ResourceConstraintError::new(OPERATION, ResourceKind::Capacity, message, Some(limits))
                 .with_recovery(recovery)
                 .into()

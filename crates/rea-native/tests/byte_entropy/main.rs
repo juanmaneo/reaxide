@@ -26,15 +26,17 @@ fn input(
         "block_size": block_size,
         "offset": offset,
     });
-    if let Some(length) = length {
-        raw["length"] = json!(length);
+    if let Some(window_length) = length {
+        raw["length"] = json!(window_length);
     }
     InspectByteEntropyInput::parse(Some(&raw)).unwrap()
 }
 
 /// Every byte value appears equally often, so any 256-byte run is uniform.
 fn patterned(length: usize) -> Vec<u8> {
-    (0..length).map(|index| (index % 256) as u8).collect()
+    (0..length)
+        .map(|index| u8::try_from(index % 256).expect("byte pattern value fits u8"))
+        .collect()
 }
 
 fn write(dir: &Path, contents: &[u8]) -> PathBuf {

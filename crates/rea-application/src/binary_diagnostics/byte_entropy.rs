@@ -125,6 +125,9 @@ fn valid_report(report: &ByteEntropy, input: &InspectByteEntropyInput) -> bool {
         return false;
     };
     let window_end = window.offset.saturating_add(window.length);
+    let Ok(block_count) = u64::try_from(report.blocks.len()) else {
+        return false;
+    };
     let entropy_in_range = |value: f64| (0.0..=8.0).contains(&value);
     report.artifact.path == input.path
         && report.block_size == input.block_size
@@ -132,7 +135,7 @@ fn valid_report(report: &ByteEntropy, input: &InspectByteEntropyInput) -> bool {
         && window.length == input.length.unwrap_or(available)
         && window.length <= available
         && entropy_in_range(report.file_entropy)
-        && report.blocks.len() as u64 == window.length.div_ceil(input.block_size)
+        && block_count == window.length.div_ceil(input.block_size)
         && report.blocks.iter().all(|block| {
             block.length <= input.block_size
                 && block.offset >= window.offset

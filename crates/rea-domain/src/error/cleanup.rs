@@ -182,19 +182,16 @@ impl AnalysisError {
                     .filter(|dependency| dependency.cleanup_incomplete())
                     .flat_map(Self::cleanup_resources),
             ),
-            CleanupStatus::Complete | CleanupStatus::Pending(_) => self
-                .0
-                .cleanup
-                .resources
-                .clone()
-                .or_else(|| {
+            CleanupStatus::Complete | CleanupStatus::Pending(_) => {
+                let resources = self.0.cleanup.resources.clone().or_else(|| {
                     self.0
                         .cleanup
                         .observation
                         .as_ref()
                         .map(|observation| observation.resources.clone())
-                })
-                .unwrap_or_default(),
+                });
+                resources.into_iter().flatten().collect()
+            }
         }
     }
 
@@ -245,15 +242,15 @@ impl AnalysisError {
         if !self.cleanup_incomplete() {
             return self;
         }
-        let pending = dependencies.into_iter().filter(Self::cleanup_incomplete);
+        let pending_dependency_iter = dependencies.into_iter().filter(Self::cleanup_incomplete);
         match &mut self.0.cleanup.status {
-            CleanupStatus::Dependent(existing) => existing.extend(pending),
+            CleanupStatus::Dependent(existing) => existing.extend(pending_dependency_iter),
             status => {
-                let pending: Vec<_> = pending.collect();
-                *status = if pending.is_empty() {
+                let pending_dependencies: Vec<_> = pending_dependency_iter.collect();
+                *status = if pending_dependencies.is_empty() {
                     CleanupStatus::Complete
                 } else {
-                    CleanupStatus::Dependent(pending)
+                    CleanupStatus::Dependent(pending_dependencies)
                 };
             }
         }
@@ -360,8 +357,11 @@ impl AnalysisError {
     ///
     /// The cancellation is retained as a secondary failure of the primary
     /// unless the primary is itself a cancellation or already retains one.
-    pub fn with_cancellation(failure: Option<AnalysisError>, cancellation: AnalysisError) -> Self {
-        let Some(mut failure) = failure else {
+    pub fn with_cancellation(
+        failure_option: Option<AnalysisError>,
+        cancellation: AnalysisError,
+    ) -> Self {
+        let Some(mut failure) = failure_option else {
             return cancellation;
         };
         let primary = failure.primary_mut();

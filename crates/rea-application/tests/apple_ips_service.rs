@@ -16,10 +16,13 @@ fn records_report_crash_facts_and_artifact_provenance() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("report.ips");
     fs::write(&path, fixture::apple_ips_fixture()).unwrap();
-    let path = path.to_str().unwrap();
+    let selected_path = path.to_str().unwrap();
 
     let evidence = AppleIpsService::new(AppleIpsProvider)
-        .inspect(Some(&json!({"path": path})), &CancellationSignal::new())
+        .inspect(
+            Some(&json!({"path": selected_path})),
+            &CancellationSignal::new(),
+        )
         .unwrap();
     evidence.verify().unwrap();
     let value = serde_json::to_value(evidence).unwrap();
@@ -40,7 +43,7 @@ fn records_report_crash_facts_and_artifact_provenance() {
         value["normalized_result"]["images"][0]["uuid"],
         "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"
     );
-    assert_eq!(value["locations"][0]["path"], path);
+    assert_eq!(value["locations"][0]["path"], selected_path);
 }
 
 #[test]

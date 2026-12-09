@@ -297,9 +297,11 @@ impl From<u64> for IssuePathSegment {
     }
 }
 
-impl From<usize> for IssuePathSegment {
-    fn from(index: usize) -> Self {
-        Self::Index(index as u64)
+impl TryFrom<usize> for IssuePathSegment {
+    type Error = std::num::TryFromIntError;
+
+    fn try_from(index: usize) -> Result<Self, Self::Error> {
+        u64::try_from(index).map(Self::Index)
     }
 }
 

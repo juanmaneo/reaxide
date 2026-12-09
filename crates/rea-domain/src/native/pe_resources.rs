@@ -59,11 +59,13 @@ impl InspectPeResourcesInput {
         );
         object.finish()?;
         match (path, max_file_bytes, max_entries) {
-            (Some(path), Some(max_file_bytes), Some(max_entries)) => Ok(Self {
-                path,
-                max_file_bytes,
-                max_entries,
-            }),
+            (Some(admitted_path), Some(admitted_max_file_bytes), Some(admitted_max_entries)) => {
+                Ok(Self {
+                    path: admitted_path,
+                    max_file_bytes: admitted_max_file_bytes,
+                    max_entries: admitted_max_entries,
+                })
+            }
             _ => Err(Vec::new()),
         }
     }

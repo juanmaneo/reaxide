@@ -50,10 +50,10 @@ fn not_an_image(dir: &Path) -> PathBuf {
 fn timings_write_one_record_to_stderr_and_keep_the_result_on_stdout() {
     let dir = tempfile::tempdir().unwrap();
     let path = program(dir.path());
-    let path = path.to_str().unwrap();
+    let selected_path = path.to_str().unwrap();
 
-    let plain = rea(&["inspect-elf-notes", path]);
-    let timed = rea(&["inspect-elf-notes", path, "--timings"]);
+    let plain = rea(&["inspect-elf-notes", selected_path]);
+    let timed = rea(&["inspect-elf-notes", selected_path, "--timings"]);
 
     assert_eq!(plain.status.code(), Some(0), "{}", stderr(&plain));
     assert_eq!(timed.status.code(), Some(0), "{}", stderr(&timed));
@@ -91,12 +91,13 @@ fn full_output_wraps_the_result_under_data_with_command_and_duration() {
     assert_eq!(document["data"]["operation"], "inspect_elf_notes");
     assert_eq!(document["meta"]["command"], "inspect-elf-notes");
     let duration = document["meta"]["duration"].as_str().unwrap();
-    assert!(
-        duration
-            .strip_suffix("ms")
-            .is_some_and(|digits| digits.parse::<u64>().is_ok()),
-        "{duration}"
-    );
+    let digits = duration
+        .strip_suffix("ms")
+        .unwrap_or_else(|| panic!("duration has no millisecond suffix: {duration}"));
+    let milliseconds = digits.parse::<u64>().unwrap_or_else(|error| {
+        panic!("duration is not an unsigned integer ({error}): {duration}")
+    });
+    assert_eq!(milliseconds.to_string(), digits, "{duration}");
 }
 
 #[test]
@@ -117,10 +118,10 @@ fn full_output_wraps_a_failure_with_ok_false_and_the_error() {
 fn token_count_prints_one_estimate_in_place_of_the_result() {
     let dir = tempfile::tempdir().unwrap();
     let path = program(dir.path());
-    let path = program_str(&path);
+    let selected_path = program_str(&path);
 
-    let plain = rea(&["inspect-elf-notes", path]);
-    let counted = rea(&["inspect-elf-notes", path, "--token-count"]);
+    let plain = rea(&["inspect-elf-notes", selected_path]);
+    let counted = rea(&["inspect-elf-notes", selected_path, "--token-count"]);
 
     assert_eq!(counted.status.code(), Some(0), "{}", stderr(&counted));
     let text = stdout(&counted);
@@ -128,7 +129,9 @@ fn token_count_prints_one_estimate_in_place_of_the_result() {
     let count: u64 = text.trim_end().parse().unwrap();
     assert!(count > 0);
     assert!(
-        count < stdout(&plain).len() as u64,
+        count
+            < u64::try_from(stdout(&plain).len())
+                .expect("test output length fits the token counter's range"),
         "a token estimate is smaller than the JSON it counts"
     );
 }
@@ -143,7 +146,11 @@ fn token_count_applies_to_a_failure_too() {
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let text = stdout(&output);
     assert_eq!(text.lines().count(), 1, "stdout: {text}");
-    assert!(text.trim_end().parse::<u64>().is_ok(), "{text}");
+    let token_count = text
+        .trim_end()
+        .parse::<u64>()
+        .unwrap_or_else(|error| panic!("token count is not an unsigned integer ({error}): {text}"));
+    assert!(token_count > 0, "{text}");
 }
 
 fn program_str(path: &Path) -> &str {

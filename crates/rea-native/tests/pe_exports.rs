@@ -25,10 +25,10 @@ fn inspect_with_signal(
     bytes: &[u8],
     signal: &CancellationSignal,
 ) -> Result<NativeExports, AnalysisError> {
-    let path = directory.path().join("fixture.dll");
-    fs::write(&path, bytes).expect("fixture write succeeds");
-    let path = path.to_str().expect("temporary path is UTF-8");
-    NativeExportsProvider.inspect(&InspectNativeExportsInput::new(path), signal)
+    let fixture_path = directory.path().join("fixture.dll");
+    fs::write(&fixture_path, bytes).expect("fixture write succeeds");
+    let path_text = fixture_path.to_str().expect("temporary path is UTF-8");
+    NativeExportsProvider.inspect(&InspectNativeExportsInput::new(path_text), signal)
 }
 
 fn inspect(bytes: &[u8]) -> Result<NativeExports, AnalysisError> {
@@ -137,10 +137,10 @@ fn fixture(
     bytes
 }
 
-fn section_boundary_fixture(conflict_at: Option<u32>) -> Vec<u8> {
+fn section_boundary_fixture(conflict_rva: Option<u32>) -> Vec<u8> {
     let mut bytes = fixture(64, &[Some(0x2000)], &[("BoundaryName", 0)], false);
     let section_table = 0x98 + usize::from(u16::from_le_bytes([bytes[0x94], bytes[0x95]]));
-    let section_count = if conflict_at.is_some() { 3 } else { 2 };
+    let section_count = if conflict_rva.is_some() { 3 } else { 2 };
     bytes.resize(if section_count == 3 { 0xb00 } else { 0xa00 }, 0);
     put_u16(
         &mut bytes,
@@ -157,12 +157,12 @@ fn section_boundary_fixture(conflict_at: Option<u32>) -> Vec<u8> {
         0x200,
         0x800,
     );
-    if let Some(conflict_at) = conflict_at {
+    if let Some(alias_rva) = conflict_rva {
         write_section(
             &mut bytes,
             section_table + 80,
             b".alias",
-            conflict_at,
+            alias_rva,
             0x100,
             0xa00,
         );
@@ -299,13 +299,16 @@ fn strings_cross_adjacent_section_mappings_and_stop_before_later_conflicts() {
     assert_eq!(coverage.status, NativeExportsCoverageStatus::Complete);
     assert!(issues.is_empty());
 
-    let (exports, coverage, issues) = pe_exports(
+    let (conflicting_exports, conflicting_coverage, conflicting_issues) = pe_exports(
         inspect(&section_boundary_fixture(Some(0x1209)))
             .expect("conflict after the terminating byte is irrelevant"),
     );
-    assert_eq!(exports[0].name.as_deref(), Some("BoundaryName"));
-    assert_eq!(coverage.status, NativeExportsCoverageStatus::Complete);
-    assert!(issues.is_empty());
+    assert_eq!(conflicting_exports[0].name.as_deref(), Some("BoundaryName"));
+    assert_eq!(
+        conflicting_coverage.status,
+        NativeExportsCoverageStatus::Complete
+    );
+    assert!(conflicting_issues.is_empty());
 }
 
 #[test]
@@ -313,9 +316,9 @@ fn conflicting_table_translations_take_precedence_over_a_gap() {
     let mut bytes = section_boundary_fixture(None);
     let section_table = 0x98 + usize::from(u16::from_le_bytes([bytes[0x94], bytes[0x95]]));
     put_u32(&mut bytes, section_table + 40 + 12, 0x1210);
-    let directory = rva_to_offset(EXPORT_RVA);
-    put_u32(&mut bytes, directory + 20, 8);
-    put_u32(&mut bytes, directory + 28, 0x11fc);
+    let export_directory_offset = rva_to_offset(EXPORT_RVA);
+    put_u32(&mut bytes, export_directory_offset + 20, 8);
+    put_u32(&mut bytes, export_directory_offset + 28, 0x11fc);
 
     let directory = TempDir::new().expect("temporary directory");
     let error = inspect_with_signal(&directory, &bytes, &CancellationSignal::new())
@@ -394,13 +397,16 @@ fn forwarder_nul_may_be_the_last_directory_byte_but_not_the_next_byte() {
     rejected[rva_to_offset(0x1300)..rva_to_offset(0x1300) + dll.len()].copy_from_slice(dll);
     rejected[rva_to_offset(0x11f6)..rva_to_offset(0x11f6) + forwarder.len()]
         .copy_from_slice(forwarder);
-    let (exports, coverage, issues) =
+    let (rejected_exports, rejected_coverage, rejected_issues) =
         pe_exports(inspect(&rejected).expect("unterminated forwarder is a partial row"));
-    assert!(exports.is_empty());
-    assert_eq!(coverage.status, NativeExportsCoverageStatus::Partial);
-    assert_eq!(issues[0].code, "malformed_entry");
+    assert!(rejected_exports.is_empty());
+    assert_eq!(
+        rejected_coverage.status,
+        NativeExportsCoverageStatus::Partial
+    );
+    assert_eq!(rejected_issues[0].code, "malformed_entry");
     assert!(
-        issues[0]
+        rejected_issues[0]
             .message
             .ends_with("String termination was not established within its 9-byte read allowance")
     );

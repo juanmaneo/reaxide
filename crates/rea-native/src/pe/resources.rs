@@ -17,9 +17,13 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 const RESOURCE_DIRECTORY_BYTES: usize = 16;
+const RESOURCE_DIRECTORY_BYTES_U32: u32 = 16;
 const RESOURCE_ENTRY_BYTES: usize = 8;
+const RESOURCE_ENTRY_BYTES_U32: u32 = 8;
 const RESOURCE_NAME_PREFIX_BYTES: usize = 2;
+const RESOURCE_NAME_PREFIX_BYTES_U32: u32 = 2;
 const RESOURCE_DATA_ENTRY_BYTES: usize = 16;
+const RESOURCE_DATA_ENTRY_BYTES_U32: u32 = 16;
 const RESOURCE_DIRECTORY_INDEX: usize = 2;
 
 /// Failure encountered while parsing a PE resource tree.
@@ -140,9 +144,15 @@ fn malformed_error(message: &str) -> PeResourcesFailure {
 }
 
 fn metadata_limit() -> PeResourcesFailure {
+    let allowance = match u64::try_from(PE_RESOURCE_METADATA_BYTES) {
+        Ok(allowance) => allowance,
+        Err(_) => {
+            return malformed_error("PE resource metadata allowance exceeds the supported range");
+        }
+    };
     PeResourcesFailure::Limit {
         limit: PeResourcesLimit::Metadata,
-        allowance: PE_RESOURCE_METADATA_BYTES as u64,
+        allowance,
         message: "PE resource metadata exceeds the 8 MiB complete-result allocation budget."
             .to_owned(),
     }
@@ -156,24 +166,37 @@ fn range(offset: usize, bytes: u32) -> Result<PeResourceRange, PeResourcesFailur
     })
 }
 
+fn read_u8(bytes: &[u8], at: usize) -> Result<u8, PeResourcesFailure> {
+    bytes
+        .get(at)
+        .copied()
+        .ok_or_else(|| malformed_error("PE resource structure is truncated"))
+}
+
 fn read_u16(bytes: &[u8], at: usize) -> Result<u16, PeResourcesFailure> {
-    let raw = bytes
-        .get(at..at.saturating_add(2))
+    let end = at
+        .checked_add(2)
+        .ok_or_else(|| malformed_error("PE resource structure range overflows"))?;
+    let range = bytes
+        .get(at..end)
         .ok_or_else(|| malformed_error("PE resource structure is truncated"))?;
-    let Some(raw) = raw.first_chunk::<2>() else {
+    let Some(chunk) = range.first_chunk::<2>() else {
         return malformed("PE resource structure is truncated");
     };
-    Ok(u16::from_le_bytes(*raw))
+    Ok(u16::from_le_bytes(*chunk))
 }
 
 fn read_u32(bytes: &[u8], at: usize) -> Result<u32, PeResourcesFailure> {
-    let raw = bytes
-        .get(at..at.saturating_add(4))
+    let end = at
+        .checked_add(4)
+        .ok_or_else(|| malformed_error("PE resource structure range overflows"))?;
+    let range = bytes
+        .get(at..end)
         .ok_or_else(|| malformed_error("PE resource structure is truncated"))?;
-    let Some(raw) = raw.first_chunk::<4>() else {
+    let Some(chunk) = range.first_chunk::<4>() else {
         return malformed("PE resource structure is truncated");
     };
-    Ok(u32::from_le_bytes(*raw))
+    Ok(u32::from_le_bytes(*chunk))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -209,11 +232,13 @@ struct ResourceLayout {
     resource_rva: u32,
     resource_size: u32,
     sections: Vec<ResourceSection>,
-    file_size: usize,
+    file_size: u64,
 }
 
 impl ResourceLayout {
     fn new(bytes: &[u8]) -> Result<Self, PeResourcesFailure> {
+        let file_size = u64::try_from(bytes.len())
+            .map_err(|_| malformed_error("PE artifact size exceeds the supported range"))?;
         if bytes.len() < 64 || !bytes.starts_with(b"MZ") {
             return malformed("Invalid or truncated DOS MZ header.");
         }
@@ -271,9 +296,11 @@ impl ResourceLayout {
         let section_table_end = section_table
             .checked_add(section_table_bytes)
             .ok_or_else(|| malformed_error("PE section table range overflows"))?;
+        let header_size_usize = usize::try_from(header_size)
+            .map_err(|_| malformed_error("PE SizeOfHeaders exceeds the host range"))?;
         if section_table_end > bytes.len()
-            || usize::try_from(header_size).unwrap_or(usize::MAX) < section_table_end
-            || usize::try_from(header_size).unwrap_or(usize::MAX) > bytes.len()
+            || header_size_usize < section_table_end
+            || header_size_usize > bytes.len()
         {
             return malformed("Invalid PE SizeOfHeaders.");
         }
@@ -311,8 +338,7 @@ impl ResourceLayout {
                 if section.raw_offset < header_size {
                     return malformed("PE section raw bytes overlap headers.");
                 }
-                if u64::from(section.raw_offset) + u64::from(section.raw_size) > bytes.len() as u64
-                {
+                if u64::from(section.raw_offset) + u64::from(section.raw_size) > file_size {
                     return malformed("PE section range is outside the file.");
                 }
             }
@@ -325,8 +351,8 @@ impl ResourceLayout {
             .collect();
         backed.sort_by_key(|section| section.raw_offset);
         for adjacent in backed.windows(2) {
-            let Some((left, right)) = adjacent.first().zip(adjacent.get(1)) else {
-                continue;
+            let [left, right] = adjacent else {
+                return malformed("PE raw-section ordering produced an invalid pair.");
             };
             if right.raw_offset < left.raw_offset.saturating_add(left.raw_size) {
                 return malformed("PE sections have overlapping raw file ranges.");
@@ -340,7 +366,7 @@ impl ResourceLayout {
             resource_rva,
             resource_size,
             sections,
-            file_size: bytes.len(),
+            file_size,
         })
     }
 
@@ -409,7 +435,7 @@ impl ResourceLayout {
     }
 
     fn require_file_extent(&self, offset: u32, size: u32) -> Result<(), PeResourcesFailure> {
-        if u64::from(offset) + u64::from(size) > self.file_size as u64 {
+        if u64::from(offset) + u64::from(size) > self.file_size {
             return malformed("PE range leaves the artifact.");
         }
         Ok(())
@@ -543,17 +569,19 @@ impl ResourceParser<'_, '_> {
         if !relative.is_multiple_of(2) {
             return malformed("Unaligned PE resource name.");
         }
-        let prefix = self.relative(relative, RESOURCE_NAME_PREFIX_BYTES as u32)?;
+        let prefix = self.relative(relative, RESOURCE_NAME_PREFIX_BYTES_U32)?;
         let units = read_u16(self.bytes, prefix)?;
         self.reserve_decoded_name(units)?;
         let payload_bytes = u32::from(units)
             .checked_mul(2)
             .ok_or_else(|| malformed_error("PE resource name length overflows"))?;
-        let total = (RESOURCE_NAME_PREFIX_BYTES as u32)
+        let total = RESOURCE_NAME_PREFIX_BYTES_U32
             .checked_add(payload_bytes)
             .ok_or_else(|| malformed_error("PE resource name range overflows"))?;
         let at = self.relative(relative, total)?;
-        let raw_start = at + RESOURCE_NAME_PREFIX_BYTES;
+        let raw_start = at
+            .checked_add(RESOURCE_NAME_PREFIX_BYTES)
+            .ok_or_else(|| malformed_error("PE resource name offset overflows"))?;
         let raw_end = raw_start
             .checked_add(
                 usize::try_from(payload_bytes)
@@ -573,7 +601,8 @@ impl ResourceParser<'_, '_> {
         let name = String::from_utf16_lossy(&utf16);
         let mut utf16le_hex = String::with_capacity(raw.len().saturating_mul(2));
         for byte in raw {
-            let _ = write!(utf16le_hex, "{byte:02x}");
+            write!(utf16le_hex, "{byte:02x}")
+                .map_err(|_| malformed_error("Could not encode PE resource name bytes"))?;
         }
         let identity = PeResourceIdentity::Name {
             name,
@@ -599,7 +628,7 @@ impl ResourceParser<'_, '_> {
         if ancestors.contains(&offset) {
             return malformed("Cyclic PE resource directory.");
         }
-        let header = self.relative(offset, RESOURCE_DIRECTORY_BYTES as u32)?;
+        let header = self.relative(offset, RESOURCE_DIRECTORY_BYTES_U32)?;
         let characteristics = read_u32(self.bytes, header)?;
         let timestamp = read_u32(self.bytes, header + 4)?;
         let major_version = read_u16(self.bytes, header + 8)?;
@@ -625,8 +654,8 @@ impl ResourceParser<'_, '_> {
             .checked_add(count)
             .ok_or_else(|| malformed_error("PE resource entry count overflows"))?;
         let table_bytes = count
-            .checked_mul(RESOURCE_ENTRY_BYTES as u32)
-            .and_then(|bytes| bytes.checked_add(RESOURCE_DIRECTORY_BYTES as u32))
+            .checked_mul(RESOURCE_ENTRY_BYTES_U32)
+            .and_then(|bytes| bytes.checked_add(RESOURCE_DIRECTORY_BYTES_U32))
             .ok_or_else(|| malformed_error("PE resource directory size overflows"))?;
         let full_directory = self.relative(offset, table_bytes)?;
         let directory = PeResourceDirectory {
@@ -654,14 +683,14 @@ impl ResourceParser<'_, '_> {
             if index % 128 == 0 {
                 ensure_active(self.signal)?;
             }
+            let entry_index = usize::try_from(index)
+                .map_err(|_| malformed_error("PE resource entry index exceeds the host range"))?;
+            let entry_delta = entry_index
+                .checked_mul(RESOURCE_ENTRY_BYTES)
+                .ok_or_else(|| malformed_error("PE resource entry offset overflows"))?;
             let entry_offset = full_directory
                 .checked_add(RESOURCE_DIRECTORY_BYTES)
-                .and_then(|at| {
-                    usize::try_from(index)
-                        .ok()
-                        .and_then(|index| index.checked_mul(RESOURCE_ENTRY_BYTES))
-                        .and_then(|delta| at.checked_add(delta))
-                })
+                .and_then(|at| at.checked_add(entry_delta))
                 .ok_or_else(|| malformed_error("PE resource entry offset overflows"))?;
             let encoded_identity = read_u32(self.bytes, entry_offset)?;
             let encoded_target = read_u32(self.bytes, entry_offset + 4)?;
@@ -679,7 +708,7 @@ impl ResourceParser<'_, '_> {
             let mut child_path = path.clone();
             child_path.push(identity.clone());
             let mut child_incoming = incoming.clone();
-            child_incoming.push(range(entry_offset, RESOURCE_ENTRY_BYTES as u32)?);
+            child_incoming.push(range(entry_offset, RESOURCE_ENTRY_BYTES_U32)?);
             let target_offset = encoded_target & 0x7fff_ffff;
             if encoded_target & 0x8000_0000 != 0 {
                 if child_path.len() >= 3 {
@@ -708,7 +737,7 @@ impl ResourceParser<'_, '_> {
         path: Vec<PeResourceIdentity>,
         entry_locations: Vec<PeResourceRange>,
     ) -> Result<(), PeResourcesFailure> {
-        let data_entry = self.relative(offset, RESOURCE_DATA_ENTRY_BYTES as u32)?;
+        let data_entry = self.relative(offset, RESOURCE_DATA_ENTRY_BYTES_U32)?;
         let rva = read_u32(self.bytes, data_entry)?;
         let size = read_u32(self.bytes, data_entry + 4)?;
         let payload_offset = self.layout.map(rva, size)?;
@@ -816,9 +845,11 @@ impl ResourceParser<'_, '_> {
         }
         let mut groups = Vec::new();
         for group_index in 0..self.resources.len() {
-            let Some(group) = self.resources.get(group_index).cloned() else {
-                continue;
-            };
+            let group = self
+                .resources
+                .get(group_index)
+                .cloned()
+                .ok_or_else(|| malformed_error("PE icon-group index is inconsistent"))?;
             if !matches!(&group.resource_type, PeResourceIdentity::Id { id: 14 }) {
                 continue;
             }
@@ -836,8 +867,11 @@ impl ResourceParser<'_, '_> {
             if reserved != 0 || kind != 1 {
                 return malformed("Malformed RT_GROUP_ICON header.");
             }
+            let entries_bytes = usize::from(count)
+                .checked_mul(14)
+                .ok_or_else(|| malformed_error("RT_GROUP_ICON size overflows"))?;
             let expected = 6usize
-                .checked_add(usize::from(count).saturating_mul(14))
+                .checked_add(entries_bytes)
                 .ok_or_else(|| malformed_error("RT_GROUP_ICON size overflows"))?;
             if length != expected {
                 return malformed("RT_GROUP_ICON length does not match its image count.");
@@ -845,12 +879,21 @@ impl ResourceParser<'_, '_> {
             let mut images = Vec::with_capacity(usize::from(count));
             for index in 0..count {
                 ensure_active(self.signal)?;
-                let at = start + 6 + usize::from(index) * 14;
-                let id = read_u16(self.bytes, at + 12)?;
-                let candidate_indices = images_by_id
-                    .get(&u32::from(id))
-                    .map(Vec::as_slice)
-                    .unwrap_or_default();
+                let entry_offset = usize::from(index)
+                    .checked_mul(14)
+                    .and_then(|offset| offset.checked_add(6))
+                    .ok_or_else(|| malformed_error("RT_GROUP_ICON entry offset overflows"))?;
+                let at = start
+                    .checked_add(entry_offset)
+                    .ok_or_else(|| malformed_error("RT_GROUP_ICON entry offset overflows"))?;
+                let resource_id_offset = at
+                    .checked_add(12)
+                    .ok_or_else(|| malformed_error("RT_GROUP_ICON resource ID offset overflows"))?;
+                let id = read_u16(self.bytes, resource_id_offset)?;
+                let candidate_indices = match images_by_id.get(&u32::from(id)) {
+                    Some(indices) => indices.as_slice(),
+                    None => &[],
+                };
                 let candidate_bytes = candidate_indices
                     .len()
                     .checked_mul(11)
@@ -858,29 +901,53 @@ impl ResourceParser<'_, '_> {
                     .ok_or_else(metadata_limit)?;
                 self.ensure_metadata_capacity(candidate_bytes)?;
                 let candidates = candidate_indices.to_vec();
-                let same_language = candidates.iter().copied().find(|candidate| {
-                    self.resources
-                        .get(*candidate as usize)
-                        .is_some_and(|resource| same_identity(&resource.language, &group.language))
-                });
-                let declared_bytes = read_u32(self.bytes, at + 8)?;
+                let declared_bytes_offset = at
+                    .checked_add(8)
+                    .ok_or_else(|| malformed_error("RT_GROUP_ICON byte-count offset overflows"))?;
+                let declared_bytes = read_u32(self.bytes, declared_bytes_offset)?;
+                let mut same_language_resource_index = None;
+                let mut size_matches = None;
+                for candidate in &candidates {
+                    let resource_index = usize::try_from(*candidate).map_err(|_| {
+                        malformed_error("PE icon candidate index exceeds the host range")
+                    })?;
+                    let resource = self.resources.get(resource_index).ok_or_else(|| {
+                        malformed_error("PE icon candidate index is inconsistent")
+                    })?;
+                    if same_identity(&resource.language, &group.language) {
+                        same_language_resource_index = Some(*candidate);
+                        size_matches = Some(resource.payload.location.bytes == declared_bytes);
+                        break;
+                    }
+                }
+                let height_offset = at
+                    .checked_add(1)
+                    .ok_or_else(|| malformed_error("RT_GROUP_ICON height offset overflows"))?;
+                let color_count_offset = at
+                    .checked_add(2)
+                    .ok_or_else(|| malformed_error("RT_GROUP_ICON color-count offset overflows"))?;
+                let reserved_offset = at
+                    .checked_add(3)
+                    .ok_or_else(|| malformed_error("RT_GROUP_ICON reserved offset overflows"))?;
+                let planes_offset = at
+                    .checked_add(4)
+                    .ok_or_else(|| malformed_error("RT_GROUP_ICON planes offset overflows"))?;
+                let bit_count_offset = at
+                    .checked_add(6)
+                    .ok_or_else(|| malformed_error("RT_GROUP_ICON bit-count offset overflows"))?;
                 let image = PeResourceIconImage {
                     location: range(at, 14)?,
-                    width: *self.bytes.get(at).unwrap_or(&0),
-                    height: *self.bytes.get(at + 1).unwrap_or(&0),
-                    color_count: *self.bytes.get(at + 2).unwrap_or(&0),
-                    reserved: *self.bytes.get(at + 3).unwrap_or(&0),
-                    planes: read_u16(self.bytes, at + 4)?,
-                    bit_count: read_u16(self.bytes, at + 6)?,
+                    width: read_u8(self.bytes, at)?,
+                    height: read_u8(self.bytes, height_offset)?,
+                    color_count: read_u8(self.bytes, color_count_offset)?,
+                    reserved: read_u8(self.bytes, reserved_offset)?,
+                    planes: read_u16(self.bytes, planes_offset)?,
+                    bit_count: read_u16(self.bytes, bit_count_offset)?,
                     declared_bytes,
                     resource_id: id,
                     candidate_resource_indices: candidates,
-                    same_language_resource_index: same_language,
-                    size_matches: same_language.and_then(|resource_index| {
-                        self.resources
-                            .get(resource_index as usize)
-                            .map(|resource| resource.payload.location.bytes == declared_bytes)
-                    }),
+                    same_language_resource_index,
+                    size_matches,
                 };
                 self.account(&image)?;
                 images.push(image);
@@ -908,17 +975,19 @@ fn identity_key(identity: &PeResourceIdentity) -> String {
 
 fn same_identity(left: &PeResourceIdentity, right: &PeResourceIdentity) -> bool {
     match (left, right) {
-        (PeResourceIdentity::Id { id: left }, PeResourceIdentity::Id { id: right }) => {
-            left == right
+        (PeResourceIdentity::Id { id: left_id }, PeResourceIdentity::Id { id: right_id }) => {
+            left_id == right_id
         }
         (
             PeResourceIdentity::Name {
-                utf16le_hex: left, ..
+                utf16le_hex: left_name,
+                ..
             },
             PeResourceIdentity::Name {
-                utf16le_hex: right, ..
+                utf16le_hex: right_name,
+                ..
             },
-        ) => left == right,
+        ) => left_name == right_name,
         _ => false,
     }
 }
@@ -960,7 +1029,7 @@ fn json_size<T: serde::Serialize>(
     };
     match serde_json::to_writer(&mut writer, value) {
         Ok(()) => Ok(writer.written),
-        Err(_error) if writer.written > allowance => Err(metadata_limit()),
+        Err(error) if writer.written > allowance && error.is_io() => Err(metadata_limit()),
         Err(error) => Err(malformed_error(&format!(
             "Could not serialize PE resource facts: {error}"
         ))),

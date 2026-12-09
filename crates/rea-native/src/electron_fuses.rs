@@ -23,6 +23,7 @@ use sha2::{Digest, Sha256};
 const OPERATION: &str = "inspect_electron_fuses";
 const MAXIMUM_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 const WINDOW_BYTES: usize = 256 * 1024;
+const WINDOW_BYTES_U64: u64 = 256 * 1024;
 const MAXIMUM_SENTINELS_PER_SLICE: usize = 32;
 const MAXIMUM_PE_HEADER_OFFSET: u64 = 1024 * 1024;
 const MAXIMUM_FAT_ARCHITECTURES: u32 = 128;
@@ -244,11 +245,11 @@ fn resolve_target(selected: &Path) -> Result<PathBuf, ElectronFuseFailure> {
     if metadata.is_file() {
         if let Some(root) = framework_root(selected) {
             ensure_framework_directories(&root)?;
-            let root = fs::canonicalize(root)
+            let canonical_framework_root = fs::canonicalize(root)
                 .map_err(|error| ElectronFuseFailure::Path(error.to_string()))?;
             let target = fs::canonicalize(selected)
                 .map_err(|error| ElectronFuseFailure::Path(error.to_string()))?;
-            if !target.starts_with(root) {
+            if !target.starts_with(canonical_framework_root) {
                 return Err(ElectronFuseFailure::Path(
                     "Selected framework file resolves outside Electron Framework.".to_owned(),
                 ));
@@ -270,8 +271,12 @@ fn resolve_target(selected: &Path) -> Result<PathBuf, ElectronFuseFailure> {
     })?;
     let selected_name = selected_directory
         .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
+        .and_then(|file_name| file_name.to_str())
+        .ok_or_else(|| {
+            ElectronFuseFailure::Path(
+                "Selected bundle directory has no valid UTF-8 file name.".to_owned(),
+            )
+        })?;
     let root = if selected_name == "Electron Framework.framework" {
         selected_directory
     } else if selected_name.ends_with(".app") {
@@ -310,23 +315,26 @@ fn resolve_target(selected: &Path) -> Result<PathBuf, ElectronFuseFailure> {
 
 fn ensure_framework_directories(root: &Path) -> Result<(), ElectronFuseFailure> {
     let mut directories = vec![root.to_path_buf()];
-    let frameworks = root.parent();
-    let contents = frameworks.and_then(Path::parent);
-    let app = contents.and_then(Path::parent);
-    if let (Some(frameworks), Some(contents), Some(app)) = (frameworks, contents, app)
-        && frameworks
+    let framework_parent = root.parent();
+    let contents_parent = framework_parent.and_then(Path::parent);
+    let app_parent = contents_parent.and_then(Path::parent);
+    if let (Some(framework_directory), Some(contents_directory), Some(app_directory)) =
+        (framework_parent, contents_parent, app_parent)
+        && framework_directory
             .file_name()
             .is_some_and(|name| name == "Frameworks")
-        && contents.file_name().is_some_and(|name| name == "Contents")
-        && app
+        && contents_directory
+            .file_name()
+            .is_some_and(|name| name == "Contents")
+        && app_directory
             .file_name()
             .and_then(std::ffi::OsStr::to_str)
             .is_some_and(|name| name.ends_with(".app"))
     {
         directories.extend([
-            frameworks.to_path_buf(),
-            contents.to_path_buf(),
-            app.to_path_buf(),
+            framework_directory.to_path_buf(),
+            contents_directory.to_path_buf(),
+            app_directory.to_path_buf(),
         ]);
     }
 
@@ -385,7 +393,9 @@ fn inspect_handle(
     bytes: u64,
     signal: &CancellationSignal,
 ) -> Result<Image, ElectronFuseFailure> {
-    let prefix = read_range(file, 0, bytes.min(64) as usize, signal)?;
+    let prefix_length = usize::try_from(bytes.min(64))
+        .map_err(|_| ElectronFuseFailure::Format("Invalid file prefix length.".to_owned()))?;
+    let prefix = read_range(file, 0, prefix_length, signal)?;
     let (format, ranges) = identify(file, bytes, &prefix, signal)?;
 
     let mut hasher = Sha256::new();
@@ -401,7 +411,7 @@ fn inspect_handle(
         .collect();
     while position < bytes {
         active(signal)?;
-        let length = usize::try_from((bytes - position).min(WINDOW_BYTES as u64))
+        let length = usize::try_from((bytes - position).min(WINDOW_BYTES_U64))
             .map_err(|_| ElectronFuseFailure::Format("Invalid file window.".to_owned()))?;
         let chunk = read_range(file, position, length, signal)?;
         if chunk.is_empty() {
@@ -413,8 +423,10 @@ fn inspect_handle(
         for state in &mut states {
             absorb(state, &chunk, position)?;
         }
+        let chunk_bytes = u64::try_from(chunk.len())
+            .map_err(|_| ElectronFuseFailure::Format("File window is too large.".to_owned()))?;
         position = position
-            .checked_add(chunk.len() as u64)
+            .checked_add(chunk_bytes)
             .ok_or_else(|| ElectronFuseFailure::Format("File offset overflow.".to_owned()))?;
     }
 
@@ -480,7 +492,9 @@ fn identify(
     signal: &CancellationSignal,
 ) -> Result<(FuseFormat, Vec<SliceRange>), ElectronFuseFailure> {
     if prefix.starts_with(b"\x7fELF") {
-        let header = read_range(file, 0, usize::try_from(size.min(64)).unwrap_or(64), signal)?;
+        let header_length = usize::try_from(size.min(64))
+            .map_err(|_| ElectronFuseFailure::Format("Invalid ELF header length.".to_owned()))?;
+        let header = read_range(file, 0, header_length, signal)?;
         let Some(&class) = header.get(4) else {
             return Err(ElectronFuseFailure::Format(
                 "ELF header is truncated.".to_owned(),
@@ -535,9 +549,9 @@ fn identify(
             ));
         }
         let header = read_range(file, 0, 64, signal)?;
-        let pe_at = u64::from(u32::from_le_bytes(
-            header[0x3c..0x40].try_into().unwrap_or([0; 4]),
-        ));
+        let pe_at = u64::from(read_u32(&header, 0x3c, true).ok_or_else(|| {
+            ElectronFuseFailure::Format("DOS MZ header is truncated.".to_owned())
+        })?);
         if !(64..=MAXIMUM_PE_HEADER_OFFSET).contains(&pe_at)
             || pe_at.checked_add(6).is_none_or(|end| end > size)
         {
@@ -631,24 +645,33 @@ fn identify_macho(
         ));
     }
     let stride = if wide { 32_usize } else { 20 };
-    let table_size = usize::try_from(n)
-        .ok()
-        .and_then(|n| n.checked_mul(stride))
-        .and_then(|n| n.checked_add(8))
+    let architecture_count = usize::try_from(n).map_err(|_| {
+        ElectronFuseFailure::Format("Universal Mach-O table size overflows.".to_owned())
+    })?;
+    let table_size = architecture_count
+        .checked_mul(stride)
+        .and_then(|table_bytes| table_bytes.checked_add(8))
         .ok_or_else(|| {
             ElectronFuseFailure::Format("Universal Mach-O table size overflows.".to_owned())
         })?;
-    if table_size as u64 > size {
+    let table_size_u64 = u64::try_from(table_size).map_err(|_| {
+        ElectronFuseFailure::Format("Universal Mach-O table size overflows.".to_owned())
+    })?;
+    if table_size_u64 > size {
         return Err(ElectronFuseFailure::Format(
             "Universal Mach-O architecture table is truncated.".to_owned(),
         ));
     }
     let table = read_range(file, 0, table_size, signal)?;
-    let mut slices = Vec::with_capacity(n as usize);
-    for index in 0..n as usize {
+    let mut slices = Vec::with_capacity(architecture_count);
+    for index in 0..architecture_count {
         let at = 8 + index * stride;
-        let cpu = read_u32(&table, at, little).unwrap_or(0);
-        let (offset, length, alignment) = if wide {
+        let cpu = read_u32(&table, at, little).ok_or_else(|| {
+            ElectronFuseFailure::Format(
+                "Universal Mach-O architecture table is truncated.".to_owned(),
+            )
+        })?;
+        let (slice_offset_field, slice_length_field, alignment_field) = if wide {
             (
                 read_u64(&table, at + 8, little),
                 read_u64(&table, at + 16, little),
@@ -661,35 +684,38 @@ fn identify_macho(
                 read_u32(&table, at + 16, little),
             )
         };
-        let (offset, length) = (
-            offset.ok_or_else(|| {
-                ElectronFuseFailure::Format(
-                    "Universal Mach-O slice offset is truncated.".to_owned(),
-                )
-            })?,
-            length.ok_or_else(|| {
-                ElectronFuseFailure::Format("Universal Mach-O slice size is truncated.".to_owned())
-            })?,
-        );
-        let alignment = alignment.ok_or_else(|| {
+        let slice_offset = slice_offset_field.ok_or_else(|| {
+            ElectronFuseFailure::Format("Universal Mach-O slice offset is truncated.".to_owned())
+        })?;
+        let slice_length = slice_length_field.ok_or_else(|| {
+            ElectronFuseFailure::Format("Universal Mach-O slice size is truncated.".to_owned())
+        })?;
+        let alignment_exponent = alignment_field.ok_or_else(|| {
             ElectronFuseFailure::Format("Universal Mach-O alignment is truncated.".to_owned())
         })?;
-        let valid_alignment = alignment <= 52
-            && offset.is_multiple_of(1_u64.checked_shl(alignment).unwrap_or(u64::MAX));
-        if length == 0
-            || offset < table_size as u64
-            || offset.checked_add(length).is_none_or(|end| end > size)
+        let valid_alignment = match (
+            alignment_exponent <= 52,
+            1_u64.checked_shl(alignment_exponent),
+        ) {
+            (true, Some(alignment_bytes)) => slice_offset.is_multiple_of(alignment_bytes),
+            _ => false,
+        };
+        if slice_length == 0
+            || slice_offset < table_size_u64
+            || slice_offset
+                .checked_add(slice_length)
+                .is_none_or(|end| end > size)
             || !valid_alignment
         {
             return Err(ElectronFuseFailure::Format(format!(
                 "Universal Mach-O slice {index} has an invalid range."
             )));
         }
-        validate_macho_slice(file, offset, length, signal)?;
+        validate_macho_slice(file, slice_offset, slice_length, signal)?;
         slices.push(SliceRange {
             index,
-            offset,
-            size: length,
+            offset: slice_offset,
+            size: slice_length,
             architecture: macho_arch(cpu).map(str::to_owned),
             hidden: None,
         });
@@ -698,14 +724,14 @@ fn identify_macho(
         append_hidden_arm64_slice(
             file,
             size,
-            table_size as u64,
-            n,
+            table_size_u64,
+            architecture_count,
             little,
             &mut slices,
             signal,
         )?;
     }
-    let declared_count = n as usize;
+    let declared_count = architecture_count;
     let mut ordered = slices.iter().take(declared_count).collect::<Vec<_>>();
     ordered.sort_by_key(|slice| slice.offset);
     for pair in ordered.windows(2) {
@@ -729,7 +755,9 @@ fn validate_macho_slice(
     size: u64,
     signal: &CancellationSignal,
 ) -> Result<(), ElectronFuseFailure> {
-    let magic = read_range(file, offset, size.min(4) as usize, signal)?;
+    let magic_length = usize::try_from(size.min(4))
+        .map_err(|_| ElectronFuseFailure::Format("Invalid Mach-O header length.".to_owned()))?;
+    let magic = read_range(file, offset, magic_length, signal)?;
     let minimum = match magic.as_slice() {
         [0xce, 0xfa, 0xed, 0xfe] => 28,
         [0xcf, 0xfa, 0xed, 0xfe] => 32,
@@ -756,7 +784,7 @@ fn append_hidden_arm64_slice(
     file: &std::fs::File,
     file_size: u64,
     table_end: u64,
-    declared_count: u32,
+    declared_count: usize,
     little: bool,
     slices: &mut Vec<SliceRange>,
     signal: &CancellationSignal,
@@ -784,29 +812,34 @@ fn append_hidden_arm64_slice(
     ) else {
         return Ok(());
     };
-    let offset = u64::from(offset);
-    let length = u64::from(length);
-    if length == 0
-        || offset < hidden_end
-        || offset.checked_add(length).is_none_or(|end| end > file_size)
-        || alignment > 52
-        || !offset.is_multiple_of(1_u64.checked_shl(alignment).unwrap_or(u64::MAX))
+    let slice_offset = u64::from(offset);
+    let slice_length = u64::from(length);
+    let valid_alignment = match (alignment <= 52, 1_u64.checked_shl(alignment)) {
+        (true, Some(alignment_bytes)) => slice_offset.is_multiple_of(alignment_bytes),
+        _ => false,
+    };
+    if slice_length == 0
+        || slice_offset < hidden_end
+        || slice_offset
+            .checked_add(slice_length)
+            .is_none_or(|end| end > file_size)
+        || !valid_alignment
         || slices.iter().any(|slice| {
-            offset < slice.offset.saturating_add(slice.size)
-                && slice.offset < offset.saturating_add(length)
+            slice_offset < slice.offset.saturating_add(slice.size)
+                && slice.offset < slice_offset.saturating_add(slice_length)
         })
     {
         return Ok(());
     }
-    match validate_macho_slice(file, offset, length, signal) {
+    match validate_macho_slice(file, slice_offset, slice_length, signal) {
         Ok(()) => {}
-        Err(ElectronFuseFailure::Cancelled) => return Err(ElectronFuseFailure::Cancelled),
-        Err(_) => return Ok(()),
+        Err(ElectronFuseFailure::Format(_) | ElectronFuseFailure::Unsupported(_)) => return Ok(()),
+        Err(failure) => return Err(failure),
     }
     slices.push(SliceRange {
-        index: declared_count as usize,
-        offset,
-        size: length,
+        index: declared_count,
+        offset: slice_offset,
+        size: slice_length,
         architecture: macho_arch(cpu).map(str::to_owned),
         hidden: Some(true),
     });
@@ -814,8 +847,10 @@ fn append_hidden_arm64_slice(
 }
 
 fn absorb(state: &mut SliceSearch, chunk: &[u8], absolute: u64) -> Result<(), ElectronFuseFailure> {
+    let chunk_length = u64::try_from(chunk.len())
+        .map_err(|_| ElectronFuseFailure::Format("File window is too large.".to_owned()))?;
     let chunk_end = absolute
-        .checked_add(chunk.len() as u64)
+        .checked_add(chunk_length)
         .ok_or_else(|| ElectronFuseFailure::Format("File offset overflow.".to_owned()))?;
     let slice_end = state
         .range
@@ -837,8 +872,10 @@ fn absorb(state: &mut SliceSearch, chunk: &[u8], absolute: u64) -> Result<(), El
     let mut joined = Vec::with_capacity(carry_len + part.len());
     joined.extend_from_slice(&state.carry);
     joined.extend_from_slice(part);
+    let carry_length = u64::try_from(carry_len)
+        .map_err(|_| ElectronFuseFailure::Format("Search carry is too large.".to_owned()))?;
     let window_start = start
-        .checked_sub(carry_len as u64)
+        .checked_sub(carry_length)
         .ok_or_else(|| ElectronFuseFailure::Format("Search offset underflow.".to_owned()))?;
     let mut from = 0;
     while from <= joined.len().saturating_sub(ELECTRON_FUSE_SENTINEL.len()) {
@@ -849,7 +886,11 @@ fn absorb(state: &mut SliceSearch, chunk: &[u8], absolute: u64) -> Result<(), El
             break;
         };
         let found = from + relative;
-        let offset = window_start + found as u64;
+        let found_offset = u64::try_from(found)
+            .map_err(|_| ElectronFuseFailure::Format("Search offset is too large.".to_owned()))?;
+        let offset = window_start
+            .checked_add(found_offset)
+            .ok_or_else(|| ElectronFuseFailure::Format("Search offset overflow.".to_owned()))?;
         if !state.hits.contains(&offset) {
             if state.hits.len() >= MAXIMUM_SENTINELS_PER_SLICE {
                 return Err(ElectronFuseFailure::Limit(format!(
@@ -872,11 +913,16 @@ fn parse_wire(
     slice_end: u64,
     signal: &CancellationSignal,
 ) -> Result<FuseWire, ElectronFuseFailure> {
+    let sentinel_length = u64::try_from(ELECTRON_FUSE_SENTINEL.len())
+        .map_err(|_| ElectronFuseFailure::Format("Fuse sentinel length is invalid.".to_owned()))?;
     let after = offset
-        .checked_add(ELECTRON_FUSE_SENTINEL.len() as u64)
+        .checked_add(sentinel_length)
         .ok_or_else(|| ElectronFuseFailure::Format("Fuse wire offset overflow.".to_owned()))?;
     let available = slice_end.saturating_sub(after);
-    let header = read_range(file, after, available.min(2) as usize, signal)?;
+    let header_length = usize::try_from(available.min(2)).map_err(|_| {
+        ElectronFuseFailure::Format("Fuse wire header length is invalid.".to_owned())
+    })?;
+    let header = read_range(file, after, header_length, signal)?;
     let Some(&version) = header.first() else {
         return Ok(FuseWire::decode(offset, &[]));
     };
@@ -884,8 +930,18 @@ fn parse_wire(
         return Ok(FuseWire::decode(offset, &[version]));
     }
     let declared = usize::from(header[1]);
-    let present = declared.min(usize::try_from(available.saturating_sub(2)).unwrap_or(usize::MAX));
-    let body = read_range(file, after + 2, present, signal)?;
+    let available_body = available.saturating_sub(2);
+    let present = if available_body >= u64::from(header[1]) {
+        declared
+    } else {
+        usize::try_from(available_body).map_err(|_| {
+            ElectronFuseFailure::Format("Fuse wire body length is invalid.".to_owned())
+        })?
+    };
+    let body_offset = after
+        .checked_add(2)
+        .ok_or_else(|| ElectronFuseFailure::Format("Fuse wire offset overflow.".to_owned()))?;
+    let body = read_range(file, body_offset, present, signal)?;
     let mut wire = Vec::with_capacity(2 + body.len());
     wire.extend_from_slice(&header);
     wire.extend_from_slice(&body);
@@ -893,27 +949,40 @@ fn parse_wire(
 }
 
 fn read_u16(bytes: &[u8], at: usize, little: bool) -> Option<u16> {
-    let word: [u8; 2] = bytes.get(at..at.checked_add(2)?)?.try_into().ok()?;
+    let word = bytes.get(at..at.checked_add(2)?)?;
+    let [first, second] = word else {
+        return None;
+    };
     Some(if little {
-        u16::from_le_bytes(word)
+        u16::from_le_bytes([*first, *second])
     } else {
-        u16::from_be_bytes(word)
+        u16::from_be_bytes([*first, *second])
     })
 }
 fn read_u32(bytes: &[u8], at: usize, little: bool) -> Option<u32> {
-    let word: [u8; 4] = bytes.get(at..at.checked_add(4)?)?.try_into().ok()?;
+    let word = bytes.get(at..at.checked_add(4)?)?;
+    let [first, second, third, fourth] = word else {
+        return None;
+    };
     Some(if little {
-        u32::from_le_bytes(word)
+        u32::from_le_bytes([*first, *second, *third, *fourth])
     } else {
-        u32::from_be_bytes(word)
+        u32::from_be_bytes([*first, *second, *third, *fourth])
     })
 }
 fn read_u64(bytes: &[u8], at: usize, little: bool) -> Option<u64> {
-    let word: [u8; 8] = bytes.get(at..at.checked_add(8)?)?.try_into().ok()?;
+    let word = bytes.get(at..at.checked_add(8)?)?;
+    let [first, second, third, fourth, fifth, sixth, seventh, eighth] = word else {
+        return None;
+    };
     Some(if little {
-        u64::from_le_bytes(word)
+        u64::from_le_bytes([
+            *first, *second, *third, *fourth, *fifth, *sixth, *seventh, *eighth,
+        ])
     } else {
-        u64::from_be_bytes(word)
+        u64::from_be_bytes([
+            *first, *second, *third, *fourth, *fifth, *sixth, *seventh, *eighth,
+        ])
     })
 }
 fn elf_arch(machine: u16) -> Option<&'static str> {

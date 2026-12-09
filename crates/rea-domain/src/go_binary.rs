@@ -66,21 +66,28 @@ impl InspectGoBinaryInput {
     pub fn parse(raw: Option<&Value>) -> Result<Self, Vec<InputIssue>> {
         let mut object = InputObject::new(raw)?;
         let path = object.local_path("path");
-        let architecture = object.optional_string("architecture");
-        let architecture = architecture.and_then(|value| {
-            value.map_or(Some(None), |value| {
-                GoBinaryArchitecture::parse(&value).map(Some).or_else(|| {
-                    object.push_issue(
-                        InputIssue::new(["architecture"], InputIssueReason::InvalidValue)
-                            .with_expected(serde_json::json!(["x86", "x86_64", "arm", "arm64"])),
-                    );
-                    None
-                })
+        let architecture_value = object.optional_string("architecture");
+        let parsed_architecture = architecture_value.and_then(|optional_value| {
+            optional_value.map_or(Some(None), |architecture_name| {
+                GoBinaryArchitecture::parse(&architecture_name)
+                    .map(Some)
+                    .or_else(|| {
+                        object.push_issue(
+                            InputIssue::new(["architecture"], InputIssueReason::InvalidValue)
+                                .with_expected(serde_json::json!([
+                                    "x86", "x86_64", "arm", "arm64"
+                                ])),
+                        );
+                        None
+                    })
             })
         });
         object.finish()?;
-        match (path, architecture) {
-            (Some(path), Some(architecture)) => Ok(Self { path, architecture }),
+        match (path, parsed_architecture) {
+            (Some(admitted_path), Some(admitted_architecture)) => Ok(Self {
+                path: admitted_path,
+                architecture: admitted_architecture,
+            }),
             _ => Err(Vec::new()),
         }
     }
@@ -180,16 +187,17 @@ fn valid_build_info(
     selected_slice: Option<&GoBinarySelectedSlice>,
 ) -> bool {
     let in_artifact = |offset: usize, bytes: usize| {
-        let (Ok(offset), Ok(bytes)) = (u64::try_from(offset), u64::try_from(bytes)) else {
+        let (Ok(offset_u64), Ok(byte_count_u64)) = (u64::try_from(offset), u64::try_from(bytes))
+        else {
             return false;
         };
-        offset <= artifact_bytes && bytes <= artifact_bytes - offset
+        offset_u64 <= artifact_bytes && byte_count_u64 <= artifact_bytes - offset_u64
     };
     let in_selected_slice = |offset: usize, bytes: usize| {
         let Some(slice) = selected_slice else {
             return true;
         };
-        let (Ok(slice_offset), Ok(slice_length), Ok(offset), Ok(bytes)) = (
+        let (Ok(slice_offset_u64), Ok(slice_length_u64), Ok(offset_u64), Ok(byte_count_u64)) = (
             u64::try_from(slice.offset),
             u64::try_from(slice.byte_length),
             u64::try_from(offset),
@@ -197,10 +205,12 @@ fn valid_build_info(
         ) else {
             return false;
         };
-        let Some(slice_end) = slice_offset.checked_add(slice_length) else {
+        let Some(slice_end) = slice_offset_u64.checked_add(slice_length_u64) else {
             return false;
         };
-        offset >= slice_offset && offset <= slice_end && bytes <= slice_end - offset
+        offset_u64 >= slice_offset_u64
+            && offset_u64 <= slice_end
+            && byte_count_u64 <= slice_end - offset_u64
     };
     let Some(header_end) = info.header_offset.checked_add(32) else {
         return false;
@@ -212,7 +222,10 @@ fn valid_build_info(
         || !in_selected_slice(info.version_location.offset, info.version_location.bytes)
         || !in_selected_slice(info.module_location.offset, info.module_location.bytes)
         || info.version_location.bytes == 0
-        || u64::try_from(header_end).is_err()
+        || match u64::try_from(header_end) {
+            Ok(_) => false,
+            Err(_header_end_out_of_range) => true,
+        }
     {
         return false;
     }
@@ -227,7 +240,15 @@ fn valid_build_info(
     else {
         return false;
     };
-    if info.go_version.as_deref() != std::str::from_utf8(&version_bytes).ok() {
+    let version_matches = match (
+        info.go_version.as_deref(),
+        std::str::from_utf8(&version_bytes),
+    ) {
+        (Some(recorded), Ok(decoded)) => recorded == decoded,
+        (None, Err(_invalid_utf8)) => true,
+        _ => false,
+    };
+    if !version_matches {
         return false;
     }
 
@@ -251,8 +272,15 @@ fn valid_build_info(
         }
         &module_bytes[16..module_bytes.len() - 16]
     };
-    info.module_text.as_deref() == std::str::from_utf8(module_body).ok()
-        && info.module == parse_go_module_bytes(module_body)
+    let module_text_matches = match (
+        info.module_text.as_deref(),
+        std::str::from_utf8(module_body),
+    ) {
+        (Some(recorded), Ok(decoded)) => recorded == decoded,
+        (None, Err(_invalid_utf8)) => true,
+        _ => false,
+    };
+    module_text_matches && info.module == parse_go_module_bytes(module_body)
 }
 
 fn decode_canonical_base64(encoded: &str, expected_bytes: usize) -> Option<Vec<u8>> {
@@ -269,7 +297,7 @@ fn decode_canonical_base64(encoded: &str, expected_bytes: usize) -> Option<Vec<u
         let final_chunk = chunk_index + 1 == chunks.len();
         let a = base64_value(chunk[0])?;
         let b = base64_value(chunk[1])?;
-        let c = if chunk[2] == b'=' {
+        let decoded_third = if chunk[2] == b'=' {
             if !final_chunk || chunk[3] != b'=' || b & 0x0f != 0 {
                 return None;
             }
@@ -277,8 +305,8 @@ fn decode_canonical_base64(encoded: &str, expected_bytes: usize) -> Option<Vec<u
         } else {
             Some(base64_value(chunk[2])?)
         };
-        let d = if chunk[3] == b'=' {
-            if !final_chunk || c.is_some_and(|value| value & 0x03 != 0) {
+        let decoded_fourth = if chunk[3] == b'=' {
+            if !final_chunk || decoded_third.is_some_and(|value| value & 0x03 != 0) {
                 return None;
             }
             None
@@ -286,11 +314,11 @@ fn decode_canonical_base64(encoded: &str, expected_bytes: usize) -> Option<Vec<u
             Some(base64_value(chunk[3])?)
         };
         decoded.push((a << 2) | (b >> 4));
-        if let Some(c) = c {
-            decoded.push((b << 4) | (c >> 2));
+        if let Some(third_byte) = decoded_third {
+            decoded.push((b << 4) | (third_byte >> 2));
         }
-        if let Some(d) = d {
-            decoded.push((c? << 6) | d);
+        if let Some(fourth_byte) = decoded_fourth {
+            decoded.push((decoded_third? << 6) | fourth_byte);
         }
     }
     (decoded.len() == expected_bytes && encode_go_bytes_base64(&decoded) == encoded)

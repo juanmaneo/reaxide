@@ -160,12 +160,12 @@ fn rejects_changed_artifact_identity_and_malformed_metadata() {
         AnalysisErrorKind::Output(_)
     ));
 
-    let mut malformed = report(path);
-    let mut section = metadata(2040);
-    section.section_bytes = 24;
-    malformed.auditable_metadata = Some(section);
+    let mut malformed_metadata = report(path);
+    let mut invalid_section = metadata(2040);
+    invalid_section.section_bytes = 24;
+    malformed_metadata.auditable_metadata = Some(invalid_section);
     assert!(matches!(
-        run_with_report(malformed, json!({"path": path}))
+        run_with_report(malformed_metadata, json!({"path": path}))
             .unwrap_err()
             .kind(),
         AnalysisErrorKind::Output(_)

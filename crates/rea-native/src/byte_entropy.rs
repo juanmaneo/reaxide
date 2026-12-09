@@ -59,15 +59,15 @@ impl ByteEntropyProvider {
             noun: "Selected file",
             path: &input.path,
         };
-        let mut scan: Option<Scan> = None;
+        let mut scan_state: Option<Scan> = None;
         let sha256 = stream_stable_artifact(Path::new(&input.path), signal, |event| match event {
             StreamEvent::Admitted(size) => {
-                scan = Some(Scan::admit(input, size)?);
+                scan_state = Some(Scan::admit(input, size)?);
                 Ok(())
             }
-            StreamEvent::Bytes(chunk) => match scan.as_mut() {
-                Some(scan) => {
-                    scan.feed(chunk);
+            StreamEvent::Bytes(chunk) => match scan_state.as_mut() {
+                Some(current_scan) => {
+                    current_scan.feed(chunk);
                     Ok(())
                 }
                 None => Err(AnalysisError::output(
@@ -76,19 +76,19 @@ impl ByteEntropyProvider {
                 )),
             },
         })
-        .map_err(|failure| match failure {
-            StreamFailure::Read(failure) => read_failure(failure, &subject, |message| {
+        .map_err(|stream_failure| match stream_failure {
+            StreamFailure::Read(read_error) => read_failure(read_error, &subject, |message| {
                 AnalysisError::output(OPERATION, message)
             }),
             StreamFailure::Visit(error) => error,
         })?;
-        let Some(scan) = scan else {
+        let Some(final_scan) = scan_state else {
             return Err(AnalysisError::output(
                 OPERATION,
                 "Byte entropy stream ended before the file was admitted.",
             ));
         };
-        Ok(scan.finish(input, sha256))
+        Ok(final_scan.finish(input, sha256))
     }
 }
 

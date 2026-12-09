@@ -93,17 +93,17 @@ impl InspectDevicetreeInput {
         object.finish()?;
         match (path, max_file_bytes, max_nodes, max_properties, max_depth) {
             (
-                Some(path),
-                Some(max_file_bytes),
-                Some(max_nodes),
-                Some(max_properties),
-                Some(max_depth),
+                Some(admitted_path),
+                Some(admitted_max_file_bytes),
+                Some(admitted_max_nodes),
+                Some(admitted_max_properties),
+                Some(admitted_max_depth),
             ) => Ok(Self {
-                path,
-                max_file_bytes,
-                max_nodes,
-                max_properties,
-                max_depth,
+                path: admitted_path,
+                max_file_bytes: admitted_max_file_bytes,
+                max_nodes: admitted_max_nodes,
+                max_properties: admitted_max_properties,
+                max_depth: admitted_max_depth,
             }),
             _ => Err(Vec::new()),
         }

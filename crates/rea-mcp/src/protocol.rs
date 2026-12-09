@@ -64,7 +64,7 @@ pub fn handle(message: &[u8]) -> Option<Value> {
             &RpcError::InvalidRequest("expected a JSON object"),
         ));
     };
-    let id = match members.get("id") {
+    let request_id = match members.get("id") {
         None => None,
         Some(id @ (Value::Null | Value::String(_) | Value::Number(_))) => Some(id.clone()),
         Some(_) => {
@@ -75,9 +75,9 @@ pub fn handle(message: &[u8]) -> Option<Value> {
         }
     };
     if members.get("jsonrpc") != Some(&json!("2.0")) {
-        let id = id.unwrap_or(Value::Null);
+        let response_id = request_id.unwrap_or(Value::Null);
         return Some(error_response(
-            id,
+            response_id,
             &RpcError::InvalidRequest("jsonrpc must be \"2.0\""),
         ));
     }
@@ -86,17 +86,17 @@ pub fn handle(message: &[u8]) -> Option<Value> {
         if members.contains_key("result") || members.contains_key("error") {
             return None;
         }
-        let id = id.unwrap_or(Value::Null);
+        let response_id = request_id.unwrap_or(Value::Null);
         return Some(error_response(
-            id,
+            response_id,
             &RpcError::InvalidRequest("method must be a string"),
         ));
     };
     // Notifications carry no id and get no reply, whatever their method.
-    let id = id?;
+    let response_id = request_id?;
     Some(match dispatch(method, members.get("params")) {
-        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-        Err(error) => error_response(id, &error),
+        Ok(result) => json!({"jsonrpc": "2.0", "id": response_id, "result": result}),
+        Err(error) => error_response(response_id, &error),
     })
 }
 
@@ -114,7 +114,7 @@ fn dispatch(method: &str, params: Option<&Value>) -> Result<Value, RpcError> {
 /// whether to continue with it, as the MCP lifecycle requires.
 fn initialize(params: Option<&Value>) -> Result<Value, RpcError> {
     params
-        .and_then(|params| params.get("protocolVersion"))
+        .and_then(|parameters| parameters.get("protocolVersion"))
         .and_then(Value::as_str)
         .ok_or_else(|| {
             RpcError::InvalidParams("initialize requires a string protocolVersion".to_owned())

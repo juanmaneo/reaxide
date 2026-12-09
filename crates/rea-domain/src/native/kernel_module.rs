@@ -100,11 +100,13 @@ impl InspectKernelModuleInput {
         );
         object.finish()?;
         match (path, max_file_bytes, max_entries) {
-            (Some(path), Some(max_file_bytes), Some(max_entries)) => Ok(Self {
-                path,
-                max_file_bytes,
-                max_entries,
-            }),
+            (Some(admitted_path), Some(admitted_max_file_bytes), Some(admitted_max_entries)) => {
+                Ok(Self {
+                    path: admitted_path,
+                    max_file_bytes: admitted_max_file_bytes,
+                    max_entries: admitted_max_entries,
+                })
+            }
             // `finish` reports an issue for every member that produced `None`.
             _ => Err(Vec::new()),
         }
@@ -293,12 +295,14 @@ impl<'de> Deserialize<'de> for KernelSymbolCrc {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let text = String::deserialize(deserializer)?;
         let invalid = || serde::de::Error::custom("expected 8 or 16 lowercase hex digits");
-        let value = text.bytes().try_fold(0_u64, |value, digit| {
-            lower_hex_value(digit).map(|digit| (value << 4) | u64::from(digit))
+        let parsed_value = text.bytes().try_fold(0_u64, |accumulated, byte| {
+            lower_hex_value(byte).map(|nibble| (accumulated << 4) | u64::from(nibble))
         });
-        match (text.len(), value) {
-            (8, Some(value)) => u32::try_from(value).map(Self::Elf32).map_err(|_| invalid()),
-            (16, Some(value)) => Ok(Self::Elf64(value)),
+        match (text.len(), parsed_value) {
+            (8, Some(crc_value)) => u32::try_from(crc_value)
+                .map(Self::Elf32)
+                .map_err(|_| invalid()),
+            (16, Some(crc_value)) => Ok(Self::Elf64(crc_value)),
             _ => Err(invalid()),
         }
     }

@@ -60,7 +60,7 @@ fn rea(arguments: &[&str]) -> Run {
 
 /// Every byte value appears equally often, so any 256-byte run is uniform.
 fn patterned(length: usize) -> Vec<u8> {
-    (0..length).map(|index| (index % 256) as u8).collect()
+    (0..=u8::MAX).cycle().take(length).collect()
 }
 
 fn write(dir: &Path, name: &str, bytes: &[u8]) -> std::path::PathBuf {

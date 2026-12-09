@@ -6,20 +6,31 @@
 //! renamed `Hopper*.app` bundles is not ported.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 const MAC_HOPPER_SYSTEM_LAUNCHER: &str =
     "/Applications/Hopper Disassembler.app/Contents/MacOS/hopper";
 const REA_MANAGED_LINUX_HOPPER_LAUNCHER: &str = "/opt/hopper/bin/Hopper";
 
 /// The caller's home directory: `HOME`, then `USERPROFILE`, then the host
-/// account. Empty when no home is known.
-pub(crate) fn home_directory(values: &HashMap<String, String>) -> String {
-    ["HOME", "USERPROFILE"]
+/// account. Empty when no home is known; an unrepresentable host path is returned
+/// as the error value.
+pub(crate) fn home_directory(values: &HashMap<String, String>) -> Result<String, OsString> {
+    if let Some(selected_home) = ["HOME", "USERPROFILE"]
         .into_iter()
         .find_map(|key| values.get(key).filter(|value| !value.is_empty()).cloned())
-        .or_else(|| std::env::home_dir()?.into_os_string().into_string().ok())
-        .unwrap_or_default()
+    {
+        return Ok(selected_home);
+    }
+    home_directory_path(std::env::home_dir())
+}
+
+fn home_directory_path(home: Option<PathBuf>) -> Result<String, OsString> {
+    match home {
+        Some(path) => path.into_os_string().into_string(),
+        None => Ok(String::new()),
+    }
 }
 
 /// The first launcher candidate for `platform` that `is_executable` accepts,
@@ -76,12 +87,37 @@ fn user_candidate(home: &str, relative: &str) -> Option<String> {
 pub(crate) fn is_executable_file(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
 
-    std::fs::metadata(path)
-        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    match std::fs::metadata(path) {
+        Ok(metadata) => metadata.is_file() && metadata.permissions().mode() & 0o111 != 0,
+        Err(_metadata_failure) => false,
+    }
 }
 
 /// Launcher discovery targets Linux and macOS; other hosts never probe.
 #[cfg(not(unix))]
 pub(crate) fn is_executable_file(_path: &Path) -> bool {
     false
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::home_directory_path;
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    use std::path::PathBuf;
+
+    #[test]
+    fn missing_home_is_an_explicit_empty_value() {
+        assert_eq!(home_directory_path(None), Ok(String::new()));
+    }
+
+    #[test]
+    fn non_utf8_home_is_preserved_as_a_typed_error() {
+        let path = PathBuf::from(OsString::from_vec(vec![b'/', 0xff]));
+        let encoded = match home_directory_path(Some(path)) {
+            Ok(home) => home.into_bytes(),
+            Err(home) => home.into_encoded_bytes(),
+        };
+        assert_eq!(encoded, vec![b'/', 0xff]);
+    }
 }

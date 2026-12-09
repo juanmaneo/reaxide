@@ -222,6 +222,8 @@ pub(crate) fn read_pe_image<'a>(
     bytes: &'a [u8],
     signal: &CancellationSignal,
 ) -> Result<PeImage<'a>, PeHardeningFailure> {
+    let file_bytes = u128::try_from(bytes.len())
+        .map_err(|_| PeHardeningFailure::malformed("PE image size exceeds the supported range"))?;
     let pe = pe_header_offset(bytes)?;
     range(bytes, pe, 24, "PE signature and COFF header")?;
     let machine = read_u16(bytes, pe + 4, "PE COFF header")?;
@@ -248,9 +250,9 @@ pub(crate) fn read_pe_image<'a>(
             "truncated PE optional header",
         ));
     }
-    let directory_count = read_u32(optional, directory_offset - 4, "PE optional header")?;
+    let declared_directory_count = read_u32(optional, directory_offset - 4, "PE optional header")?;
     let available_directory_count = (optional.len() - directory_offset) / 8;
-    let directory_count = usize::try_from(directory_count)
+    let directory_count = usize::try_from(declared_directory_count)
         .map_err(|_| PeHardeningFailure::malformed("PE data-directory count is invalid"))?;
     if directory_count > available_directory_count {
         return Err(PeHardeningFailure::malformed(
@@ -288,10 +290,14 @@ pub(crate) fn read_pe_image<'a>(
         .get(table_offset..table_offset.saturating_add(table_bytes))
         .ok_or_else(|| PeHardeningFailure::malformed("PE sections range is outside the file"))?;
     let mut sections = Vec::with_capacity(section_count);
+    let backed_header_size = match u32::try_from(bytes.len()) {
+        Ok(file_size) => size_of_headers.min(file_size),
+        Err(_) => size_of_headers,
+    };
     let mut mappings = vec![Mapping {
         address: u128::from(image_base),
         offset: 0,
-        size: u128::from(size_of_headers.min(u32::try_from(bytes.len()).unwrap_or(u32::MAX))),
+        size: u128::from(backed_header_size),
     }];
     let mut zero_fills = Vec::new();
     for index in 0..section_count {
@@ -305,7 +311,10 @@ pub(crate) fn read_pe_image<'a>(
         let name_bytes = record
             .get(..8)
             .ok_or_else(|| PeHardeningFailure::malformed("PE section header is truncated"))?;
-        let name_end = name_bytes.iter().position(|byte| *byte == 0).unwrap_or(8);
+        let name_end = match name_bytes.iter().position(|byte| *byte == 0) {
+            Some(end) => end,
+            None => name_bytes.len(),
+        };
         let name = name_bytes[..name_end]
             .iter()
             .map(|byte| char::from(*byte))
@@ -318,7 +327,7 @@ pub(crate) fn read_pe_image<'a>(
 
         if raw_size != 0 {
             let raw_range = u128::from(raw_offset) + u128::from(raw_size);
-            if raw_range > bytes.len() as u128 {
+            if raw_range > file_bytes {
                 return Err(PeHardeningFailure::malformed(
                     "PE section range is outside the file",
                 ));
@@ -399,7 +408,7 @@ fn pe_header_offset(bytes: &[u8]) -> Result<usize, PeHardeningFailure> {
     }
     let signature = bytes.get(offset..offset.saturating_add(4));
     let first_two = bytes.get(offset..offset.saturating_add(2));
-    let name = if first_two == Some(b"NE".as_slice()) {
+    let legacy_magic_name = if first_two == Some(b"NE".as_slice()) {
         Some("NE")
     } else if first_two == Some(b"LE".as_slice()) {
         Some("LE")
@@ -408,9 +417,9 @@ fn pe_header_offset(bytes: &[u8]) -> Result<usize, PeHardeningFailure> {
     } else {
         None
     };
-    if let Some(name) = name {
+    if let Some(legacy_name) = legacy_magic_name {
         return Err(PeHardeningFailure::unsupported(format!(
-            "{name} images are outside the supported ELF, PE and thin Mach-O formats"
+            "{legacy_name} images are outside the supported ELF, PE and thin Mach-O formats"
         )));
     }
     if signature == Some(PE_SIGNATURE.as_slice()) {
@@ -433,15 +442,15 @@ fn validate_machine_magic(
 ) -> Result<(), PeHardeningFailure> {
     let direct_architecture =
         BinaryArchitecture::from_pe_machine(machine).map(|architecture| (architecture, false));
-    let architecture = direct_architecture.or_else(|| {
+    let resolved_architecture = direct_architecture.or_else(|| {
         [0x4644u16, 0xadc4, 0xadc5, 0x7b79, 0x1993, 0x1992]
             .into_iter()
             .find_map(|override_value| {
                 BinaryArchitecture::from_pe_machine(machine ^ override_value)
-                    .map(|architecture| (architecture, true))
+                    .map(|candidate_architecture| (candidate_architecture, true))
             })
     });
-    let Some((architecture, is_override)) = architecture else {
+    let Some((architecture_kind, is_override)) = resolved_architecture else {
         return Ok(());
     };
     let managed = directories
@@ -451,7 +460,7 @@ fn validate_machine_magic(
         return Ok(());
     }
     let expected = if matches!(
-        architecture,
+        architecture_kind,
         BinaryArchitecture::X86_64 | BinaryArchitecture::Arm64
     ) {
         PE32_PLUS_MAGIC
@@ -689,7 +698,13 @@ fn validate_load_config_fields(
         ]
     };
     for &(field_offset, width, name, kind) in fields {
-        if size < (field_offset + width) as u32 {
+        let field_end = field_offset.checked_add(width).ok_or_else(|| {
+            PeHardeningFailure::malformed("Load configuration field range overflows")
+        })?;
+        let field_end_u32 = u32::try_from(field_end).map_err(|_| {
+            PeHardeningFailure::malformed("Load configuration field range is invalid")
+        })?;
+        if size < field_end_u32 {
             continue;
         }
         let at = offset
@@ -781,11 +796,14 @@ fn validate_tls(
         ));
     }
     if raw_size != 0 {
-        let _ = image.map_offset(u128::from(start), u128::from(raw_size))?;
-    } else if let Some(rva) = image.rva_of(u128::from(start)) {
-        let _ = image.section_name(rva)?;
+        image.map_offset(u128::from(start), u128::from(raw_size))?;
+    } else if let Some(rva) = image.rva_of(u128::from(start))? {
+        let _section_name = image.section_name(rva)?;
     }
     if callbacks != 0 {
+        let pointer_width_u128 = u128::try_from(pointer_width).map_err(|_| {
+            PeHardeningFailure::malformed("TLS pointer width exceeds the supported range")
+        })?;
         let mut slot = u128::from(callbacks);
         let mut count = 0usize;
         loop {
@@ -793,7 +811,7 @@ fn validate_tls(
             if count.is_multiple_of(1024) {
                 ensure_active(signal)?;
             }
-            let slot_offset = image.map_offset(slot, pointer_width as u128)?;
+            let slot_offset = image.map_offset(slot, pointer_width_u128)?;
             let value = read_pointer(image.bytes, slot_offset, image.bits)?;
             if value == 0 {
                 break;
@@ -805,7 +823,7 @@ fn validate_tls(
             }
             image.locate(u128::from(value))?;
             slot = slot
-                .checked_add(pointer_width as u128)
+                .checked_add(pointer_width_u128)
                 .ok_or_else(|| PeHardeningFailure::malformed("TLS callback address overflows"))?;
         }
     }
@@ -824,7 +842,7 @@ impl PeImage<'_> {
             .checked_add(size)
             .ok_or_else(|| PeHardeningFailure::malformed("Virtual span size is invalid"))?;
         let mut spans = Vec::new();
-        let mut translation = None;
+        let mut translation_candidate = None;
         for mapping in &self.mappings {
             let map_end = mapping.address + mapping.size;
             let start = address.max(mapping.address);
@@ -832,25 +850,24 @@ impl PeImage<'_> {
             if start >= overlap_end {
                 continue;
             }
-            let delta = i128::try_from(mapping.offset)
-                .ok()
-                .and_then(|offset| {
-                    i128::try_from(mapping.address)
-                        .ok()
-                        .map(|address| offset - address)
-                })
-                .ok_or_else(|| {
-                    PeHardeningFailure::malformed("PE mapping exceeds exact host precision")
-                })?;
-            if translation.is_some_and(|previous| previous != delta) {
+            let signed_file_offset = i128::try_from(mapping.offset).map_err(|_| {
+                PeHardeningFailure::malformed("PE mapping exceeds exact host precision")
+            })?;
+            let signed_virtual_address = i128::try_from(mapping.address).map_err(|_| {
+                PeHardeningFailure::malformed("PE mapping exceeds exact host precision")
+            })?;
+            let delta = signed_file_offset
+                .checked_sub(signed_virtual_address)
+                .ok_or_else(|| PeHardeningFailure::malformed("PE mapping translation overflows"))?;
+            if translation_candidate.is_some_and(|previous| previous != delta) {
                 return Err(PeHardeningFailure::Ambiguous(
                     "Virtual span has ambiguous or noncontiguous file mappings".to_owned(),
                 ));
             }
-            translation = Some(delta);
+            translation_candidate = Some(delta);
             spans.push((start, overlap_end));
         }
-        let Some(translation) = translation else {
+        let Some(address_translation) = translation_candidate else {
             return Err(PeHardeningFailure::Unmapped(
                 "Virtual address or string range is not file mapped".to_owned(),
             ));
@@ -878,12 +895,15 @@ impl PeImage<'_> {
                 "Virtual address has ambiguous file and zero-fill mappings".to_owned(),
             ));
         }
-        let mapped = i128::try_from(address)
-            .ok()
-            .and_then(|address| address.checked_add(translation))
-            .and_then(|offset| u128::try_from(offset).ok())
-            .and_then(|offset| usize::try_from(offset).ok())
+        let signed_address = i128::try_from(address)
+            .map_err(|_| PeHardeningFailure::malformed("PE mapped offset is invalid"))?;
+        let signed_offset = signed_address
+            .checked_add(address_translation)
             .ok_or_else(|| PeHardeningFailure::malformed("PE mapped offset is invalid"))?;
+        let unsigned_offset = u128::try_from(signed_offset)
+            .map_err(|_| PeHardeningFailure::malformed("PE mapped offset is invalid"))?;
+        let mapped = usize::try_from(unsigned_offset)
+            .map_err(|_| PeHardeningFailure::malformed("PE mapped offset is invalid"))?;
         let mapped_end = mapped
             .checked_add(
                 usize::try_from(size)
@@ -905,22 +925,29 @@ impl PeImage<'_> {
             .map(|directory| (directory.address, directory.size))
     }
 
-    fn rva_of(&self, address: u128) -> Option<u32> {
+    fn rva_of(&self, address: u128) -> Result<Option<u32>, PeHardeningFailure> {
         let base = u128::from(self.image_base);
-        let delta = address.checked_sub(base)?;
-        u32::try_from(delta).ok()
+        let Some(delta) = address.checked_sub(base) else {
+            return Ok(None);
+        };
+        if delta > u128::from(u32::MAX) {
+            return Ok(None);
+        }
+        let rva = u32::try_from(delta)
+            .map_err(|_| PeHardeningFailure::malformed("PE RVA exceeds the 32-bit range"))?;
+        Ok(Some(rva))
     }
 
     fn locate(&self, address: u128) -> Result<(), PeHardeningFailure> {
         if address == 0 {
             return Ok(());
         }
-        if let Some(rva) = self.rva_of(address) {
+        if let Some(rva) = self.rva_of(address)? {
             match self.map_offset(address, 1) {
                 Ok(_) | Err(PeHardeningFailure::Unmapped(_)) => {}
                 Err(failure) => return Err(failure),
             }
-            let _ = self.section_name(rva)?;
+            let _section_name = self.section_name(rva)?;
         }
         Ok(())
     }
@@ -952,9 +979,9 @@ impl PeImage<'_> {
 
 fn cfg_row(
     image: &PeImage<'_>,
-    flags: Option<u32>,
+    guard_flags: Option<u32>,
 ) -> Result<BinaryHardeningRow, PeHardeningFailure> {
-    let Some(flags) = flags else {
+    let Some(flags) = guard_flags else {
         let directory = directory_span(image, LOAD_CONFIG_DIRECTORY)?;
         return Ok(if directory.is_none() {
             row(
@@ -1105,24 +1132,24 @@ fn range<'a>(
 }
 
 fn read_u16(bytes: &[u8], offset: usize, label: &str) -> Result<u16, PeHardeningFailure> {
-    let bytes = range(bytes, offset, 2, label)?;
-    let word = bytes
+    let raw_bytes = range(bytes, offset, 2, label)?;
+    let word = raw_bytes
         .first_chunk::<2>()
         .ok_or_else(|| PeHardeningFailure::malformed(format!("{label} is truncated")))?;
     Ok(u16::from_le_bytes(*word))
 }
 
 fn read_u32(bytes: &[u8], offset: usize, label: &str) -> Result<u32, PeHardeningFailure> {
-    let bytes = range(bytes, offset, 4, label)?;
-    let word = bytes
+    let raw_bytes = range(bytes, offset, 4, label)?;
+    let word = raw_bytes
         .first_chunk::<4>()
         .ok_or_else(|| PeHardeningFailure::malformed(format!("{label} is truncated")))?;
     Ok(u32::from_le_bytes(*word))
 }
 
 fn read_u64(bytes: &[u8], offset: usize, label: &str) -> Result<u64, PeHardeningFailure> {
-    let bytes = range(bytes, offset, 8, label)?;
-    let word = bytes
+    let raw_bytes = range(bytes, offset, 8, label)?;
+    let word = raw_bytes
         .first_chunk::<8>()
         .ok_or_else(|| PeHardeningFailure::malformed(format!("{label} is truncated")))?;
     Ok(u64::from_le_bytes(*word))
@@ -1137,6 +1164,6 @@ fn read_pointer(bytes: &[u8], offset: usize, bits: u8) -> Result<u64, PeHardenin
 }
 
 fn cfg_field_covers(bits: u8, size: u32) -> bool {
-    let offset = if bits == 64 { 144 } else { 88 };
-    size >= (offset + 4) as u32
+    let field_end = if bits == 64 { 148 } else { 92 };
+    size >= field_end
 }

@@ -27,7 +27,7 @@ use rea_domain::providers::ProviderIdentity;
 use rea_native::elf::KernelModuleProvider;
 use serde_json::Value;
 
-use crate::evidence::complete_provider_evidence;
+use crate::evidence::{checked_machine_architecture, complete_provider_evidence};
 
 /// Public operation name.
 pub const OPERATION: &str = "inspect_kernel_module";
@@ -128,6 +128,15 @@ fn evidence(
             }),
     )
     .collect();
+    let architecture = match report.machine {
+        Some(machine) => checked_machine_architecture(
+            machine,
+            BinaryArchitecture::from_elf_machine,
+            OPERATION,
+            MALFORMED_OUTPUT,
+        )?,
+        None => None,
+    };
     let target = EvidenceSubjectTarget {
         path: report.artifact.path.clone(),
         sha256: report.artifact.sha256,
@@ -136,10 +145,7 @@ fn evidence(
         } else {
             SubjectFormat::Elf
         },
-        architecture: report
-            .machine
-            .and_then(|machine| u16::try_from(machine).ok())
-            .and_then(BinaryArchitecture::from_elf_machine),
+        architecture,
     };
     Evidence::create(Some(&target), &provider.to_evidence_provider(), observation)
         .map_err(|error| AnalysisError::evidence_integrity(error.to_string()))
@@ -147,22 +153,22 @@ fn evidence(
 
 /// Every reported file range, in the upstream Evidence location order.
 fn ranges(report: &KernelModule) -> Vec<ElfFileRange> {
-    let modinfo = report.modinfo.as_ref();
-    let versions = report.versions.as_ref();
-    let signature = report.signature.as_ref();
-    modinfo
-        .and_then(|modinfo| modinfo.location)
+    let modinfo_section = report.modinfo.as_ref();
+    let version_section = report.versions.as_ref();
+    let signature_section = report.signature.as_ref();
+    modinfo_section
+        .and_then(|section| section.location)
         .into_iter()
         .chain(
-            modinfo
+            modinfo_section
                 .into_iter()
-                .flat_map(|modinfo| modinfo.entries.iter().map(|entry| entry.location)),
+                .flat_map(|section| section.entries.iter().map(|entry| entry.location)),
         )
-        .chain(versions.and_then(|versions| versions.location))
+        .chain(version_section.and_then(|section| section.location))
         .chain(
-            versions
+            version_section
                 .into_iter()
-                .flat_map(|versions| versions.entries.iter().map(|entry| entry.location)),
+                .flat_map(|section| section.entries.iter().map(|entry| entry.location)),
         )
         .chain(
             report
@@ -188,14 +194,31 @@ fn ranges(report: &KernelModule) -> Vec<ElfFileRange> {
                 .iter()
                 .flat_map(|ksymtab| ksymtab.sections.iter().map(|section| section.location)),
         )
-        .chain(signature.and_then(|signature| signature.magic))
-        .chain(signature.and_then(|signature| signature.info.as_ref().map(|info| info.location)))
-        .chain(signature.and_then(|signature| signature.pkcs7.as_ref().map(|pkcs7| pkcs7.location)))
+        .chain(signature_section.and_then(|signature_record| signature_record.magic))
+        .chain(signature_section.and_then(|signature_record| {
+            signature_record
+                .info
+                .as_ref()
+                .map(|info_record| info_record.location)
+        }))
+        .chain(signature_section.and_then(|signature_record| {
+            signature_record
+                .pkcs7
+                .as_ref()
+                .map(|pkcs7_record| pkcs7_record.location)
+        }))
         .collect()
 }
 
 /// Section reasons appear exactly on closed sections, and absent or unknown
 /// sections carry no stored facts.
+fn u32_matches_usize(reported: u32, expected: usize) -> bool {
+    match usize::try_from(reported) {
+        Ok(reported_value) => reported_value == expected,
+        Err(_) => false,
+    }
+}
+
 fn section_consistent(
     status: KernelModuleSectionStatus,
     has_reason: bool,
@@ -224,10 +247,12 @@ fn modinfo_consistent(modinfo: &KernelModuleModinfo) -> bool {
         modinfo.sha256.is_some(),
         modinfo.entries.len(),
     ) && modinfo.entries.iter().enumerate().all(|(index, entry)| {
-        let bytes = entry.location.bytes as usize;
-        let raw_ok = match &entry.raw_hex {
-            Some(raw) => bytes <= MAX_KERNEL_MODULE_RAW_BYTES && raw.0.len() == bytes,
-            None => bytes > MAX_KERNEL_MODULE_RAW_BYTES,
+        let raw_ok = match usize::try_from(entry.location.bytes) {
+            Ok(byte_count) => match &entry.raw_hex {
+                Some(raw) => byte_count <= MAX_KERNEL_MODULE_RAW_BYTES && raw.0.len() == byte_count,
+                None => byte_count > MAX_KERNEL_MODULE_RAW_BYTES,
+            },
+            Err(_) => false,
         };
         let status_ok = match entry.status {
             KernelModuleEntryStatus::Observed => {
@@ -235,7 +260,7 @@ fn modinfo_consistent(modinfo: &KernelModuleModinfo) -> bool {
             }
             KernelModuleEntryStatus::Malformed => entry.reason.is_some(),
         };
-        entry.index as usize == index && raw_ok && status_ok
+        u32_matches_usize(entry.index, index) && raw_ok && status_ok
     })
 }
 
@@ -268,7 +293,7 @@ fn versions_consistent(versions: &KernelModuleVersions) -> bool {
                     entry.reason.is_some() && entry.name.is_none()
                 }
             };
-            entry.index as usize == index
+            u32_matches_usize(entry.index, index)
                 && width_ok
                 && entry.location.bytes == KERNEL_MODULE_VERSION_ENTRY_BYTES
                 && status_ok
@@ -276,47 +301,53 @@ fn versions_consistent(versions: &KernelModuleVersions) -> bool {
 }
 
 fn signature_consistent(signature: &ModuleSignature) -> bool {
-    let magic = signature.magic;
-    let info = signature.info.as_ref();
-    let pkcs7 = signature.pkcs7.as_ref();
+    let magic_range = signature.magic;
+    let signature_info = signature.info.as_ref();
+    let pkcs7_record = signature.pkcs7.as_ref();
     match signature.status {
         ModuleSignatureStatus::Absent => {
-            signature.reason.is_none() && magic.is_none() && info.is_none() && pkcs7.is_none()
+            signature.reason.is_none()
+                && magic_range.is_none()
+                && signature_info.is_none()
+                && pkcs7_record.is_none()
         }
         ModuleSignatureStatus::Present => {
-            let (None, Some(magic), Some(info), Some(pkcs7)) =
-                (signature.reason, magic, info, pkcs7)
+            let (None, Some(present_magic), Some(present_info), Some(present_pkcs7)) =
+                (signature.reason, magic_range, signature_info, pkcs7_record)
             else {
                 return false;
             };
-            let info_end = u64::from(info.location.offset) + u64::from(info.location.bytes);
-            let pkcs7_end = u64::from(pkcs7.location.offset) + u64::from(pkcs7.location.bytes);
-            info.id_type == MODULE_SIGNATURE_PKCS7_ID_TYPE
-                && info.algo == 0
-                && info.hash == 0
-                && info.signer_len == 0
-                && info.key_id_len == 0
-                && info.pad == [0; 3]
-                && info.sig_len == pkcs7.location.bytes
-                && pkcs7_end == u64::from(info.location.offset)
-                && u64::from(magic.offset) == info_end
-                && magic.bytes as usize == MODULE_SIGNATURE_MAGIC.len()
-                && info.location.bytes == MODULE_SIGNATURE_INFO_BYTES
-                && info.sig_len < info.location.offset
+            let info_end =
+                u64::from(present_info.location.offset) + u64::from(present_info.location.bytes);
+            let pkcs7_end =
+                u64::from(present_pkcs7.location.offset) + u64::from(present_pkcs7.location.bytes);
+            present_info.id_type == MODULE_SIGNATURE_PKCS7_ID_TYPE
+                && present_info.algo == 0
+                && present_info.hash == 0
+                && present_info.signer_len == 0
+                && present_info.key_id_len == 0
+                && present_info.pad == [0; 3]
+                && present_info.sig_len == present_pkcs7.location.bytes
+                && pkcs7_end == u64::from(present_info.location.offset)
+                && u64::from(present_magic.offset) == info_end
+                && u32_matches_usize(present_magic.bytes, MODULE_SIGNATURE_MAGIC.len())
+                && present_info.location.bytes == MODULE_SIGNATURE_INFO_BYTES
+                && present_info.sig_len < present_info.location.offset
         }
         ModuleSignatureStatus::Malformed | ModuleSignatureStatus::Unsupported => {
-            let Some(reason) = signature.reason else {
+            let Some(malformed_reason) = signature.reason else {
                 return false;
             };
-            if magic.is_none() || pkcs7.is_some() {
+            if magic_range.is_none() || pkcs7_record.is_some() {
                 return false;
             }
-            match (signature.status, reason) {
-                (ModuleSignatureStatus::Unsupported, reason) => {
-                    reason == SignatureReason::SignatureIdTypeNotPkcs7 && info.is_some()
+            match (signature.status, malformed_reason) {
+                (ModuleSignatureStatus::Unsupported, unsupported_reason) => {
+                    unsupported_reason == SignatureReason::SignatureIdTypeNotPkcs7
+                        && signature_info.is_some()
                 }
-                (_, SignatureReason::SignatureTrailerTruncated) => info.is_none(),
-                _ => info.is_some(),
+                (_, SignatureReason::SignatureTrailerTruncated) => signature_info.is_none(),
+                _ => signature_info.is_some(),
             }
         }
     }
@@ -411,7 +442,7 @@ fn valid_report(report: &KernelModule, input: &InspectKernelModuleInput) -> bool
         return false;
     };
     let examined = modinfo.entries.len() + versions.entries.len() + ksymtab.sections.len();
-    coverage.examined_entries as usize == examined
+    u32_matches_usize(coverage.examined_entries, examined)
         && ksymtab.sections.iter().all(|section| {
             let name_ok = section.name.as_ref().is_none_or(|name| {
                 (1..=MAX_KERNEL_MODULE_SECTION_NAME_BYTES).contains(&name.chars().count())

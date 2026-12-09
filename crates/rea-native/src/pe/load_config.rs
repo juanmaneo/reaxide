@@ -88,7 +88,8 @@ pub fn parse_pe_load_config(
 ) -> Result<PeLoadConfig, PeLoadConfigFailure> {
     ensure_active(signal)?;
     let image = read_pe_image(bytes, signal).map_err(map_image_failure)?;
-    let lookup = FileMappingIndex::new(&image.mappings, &image.zero_fills);
+    let lookup = FileMappingIndex::new(&image.mappings, &image.zero_fills)
+        .map_err(|failure| malformed(mapping_message(failure)))?;
     let bits = image.bits;
     let sections = SectionIndex::new(&image);
     let tls = directory(&image, &lookup, TLS_DIRECTORY)?
@@ -98,13 +99,18 @@ pub fn parse_pe_load_config(
         .map(|directory| read_load_config(bytes, &image, &lookup, &sections, directory))
         .transpose()?;
     ensure_active(signal)?;
+    let examined_callbacks = match &tls {
+        None => 0,
+        Some(tls_report) => u32::try_from(tls_report.callbacks.len())
+            .map_err(|_| malformed("TLS callback count exceeds the 32-bit result range"))?,
+    };
     Ok(PeLoadConfig {
         artifact,
         format: if bits == 64 { "pe32-plus" } else { "pe32" }.to_owned(),
         machine: u32::from(image.machine),
         bits,
         architecture: architecture(image.machine),
-        examined_callbacks: tls.as_ref().map_or(0, |tls| tls.callbacks.len() as u32),
+        examined_callbacks,
         tls,
         load_config,
         limitations: PeLoadConfig::base_limitations(),
@@ -164,7 +170,8 @@ fn read_tls(
             directory.size
         )));
     }
-    let at = directory.file_offset as usize;
+    let at = usize::try_from(directory.file_offset)
+        .map_err(|_| malformed("TLS directory file offset exceeds the host range"))?;
     let start = read_pointer(bytes, at, width)?;
     let end = read_pointer(bytes, at + width, width)?;
     let index = read_pointer(bytes, at + width * 2, width)?;
@@ -178,7 +185,7 @@ fn read_tls(
     let raw_size_u32 = u32::try_from(raw_size)
         .map_err(|_| malformed("TLS raw data size exceeds the 32-bit range"))?;
     let (raw_file, raw_section) = if raw_size == 0 {
-        let section = rva_of(image.image_base, start)
+        let section = rva_of(image.image_base, start)?
             .map(|rva| sections.name(rva))
             .transpose()?
             .flatten();
@@ -187,12 +194,17 @@ fn read_tls(
         let offset = lookup
             .offset(u128::from(start), u128::from(raw_size))
             .map_err(|e| malformed(mapping_message(e)))?;
-        let start_rva = rva_of(image.image_base, start);
-        let section = if let Some(rva) = start_rva {
-            let last = u64::from(rva) + raw_size - 1;
-            if last < RVA_END {
-                let first_name = sections.name(rva)?;
-                let last_name = sections.name(last as u32)?;
+        let start_rva = rva_of(image.image_base, start)?;
+        let section = if let Some(start_rva_value) = start_rva {
+            let last_rva = u64::from(start_rva_value)
+                .checked_add(raw_size)
+                .and_then(|raw_range_end| raw_range_end.checked_sub(1))
+                .ok_or_else(|| malformed("TLS raw data RVA range overflows"))?;
+            if last_rva < RVA_END {
+                let end_rva = u32::try_from(last_rva)
+                    .map_err(|_| malformed("TLS raw data end RVA exceeds the 32-bit range"))?;
+                let first_name = sections.name(start_rva_value)?;
+                let last_name = sections.name(end_rva)?;
                 first_name.filter(|name| Some(name) == last_name.as_ref())
             } else {
                 None
@@ -202,29 +214,36 @@ fn read_tls(
         };
         (Some(to_u32(offset, "TLS data file offset")?), section)
     };
+    let callback_width = to_u32(width, "TLS callback entry width")?;
+    let callback_width_u128 = u128::try_from(width)
+        .map_err(|_| malformed("TLS callback entry width exceeds the address range"))?;
     let mut callbacks = Vec::new();
     let mut locations: Vec<PeLoadConfigRange> = Vec::new();
     if callbacks_va != 0 {
         let mut slot = u128::from(callbacks_va);
         let mut entries: u64 = 0;
         loop {
-            entries = entries.saturating_add(1);
+            entries = entries
+                .checked_add(1)
+                .ok_or_else(|| malformed("TLS callback entry count overflows"))?;
             if entries.is_multiple_of(1024) {
                 ensure_active(signal)?;
             }
             let offset = lookup
-                .offset(slot, width as u128)
+                .offset(slot, callback_width_u128)
                 .map_err(|e| malformed(mapping_message(e)))?;
             let value = read_pointer(bytes, offset, width)?;
             consume(
                 &mut locations,
                 to_u32(offset, "TLS callback offset")?,
-                width as u32,
+                callback_width,
             )?;
             if value == 0 {
                 break;
             }
-            if callbacks.len() as u64 >= input.max_callbacks {
+            let callback_count = u64::try_from(callbacks.len())
+                .map_err(|_| malformed("TLS callback count exceeds the supported range"))?;
+            if callback_count >= input.max_callbacks {
                 return Err(PeLoadConfigFailure::Limit {
                     limit: PeLoadConfigLimit::Callbacks,
                     allowance: input.max_callbacks,
@@ -236,7 +255,7 @@ fn read_tls(
             }
             callbacks.push(locate(image, lookup, sections, value)?);
             slot = slot
-                .checked_add(width as u128)
+                .checked_add(callback_width_u128)
                 .ok_or_else(|| malformed("TLS callback address overflows"))?;
         }
     }
@@ -251,7 +270,7 @@ fn read_tls(
         address_of_callbacks: hex(callbacks_va),
         size_of_zero_fill: zero_fill,
         characteristics,
-        alignment: tls_alignment(characteristics),
+        alignment: tls_alignment(characteristics)?,
         callbacks,
         callback_array_locations: locations,
     })
@@ -269,7 +288,8 @@ fn read_load_config(
             "Load configuration directory is shorter than its Size field",
         ));
     }
-    let at = directory.file_offset as usize;
+    let at = usize::try_from(directory.file_offset)
+        .map_err(|_| malformed("Load configuration file offset exceeds the host range"))?;
     let size = read_u32(bytes, at)?;
     if size < 4 {
         return Err(malformed(format!(
@@ -293,7 +313,12 @@ fn read_load_config(
             return Ok(None);
         }
         let (offset, width) = field_layout(bits, name);
-        if size < (offset + width) as u32 {
+        let field_end_usize = offset
+            .checked_add(width)
+            .ok_or_else(|| malformed("Load configuration field range overflows"))?;
+        let field_end_u32 = u32::try_from(field_end_usize)
+            .map_err(|_| malformed("Load configuration field range exceeds the 32-bit size"))?;
+        if size < field_end_u32 {
             return Ok(None);
         }
         let position = at
@@ -326,8 +351,24 @@ fn read_load_config(
             .transpose()
     };
     let raw = |name| -> Result<Option<String>, PeLoadConfigFailure> { Ok(field(name)?.map(hex)) };
-    let raw_flags = field(Field::GuardFlags)?.map(|value| value as u32);
-    let flags = raw_flags.map(guard_flag_record);
+    let raw_flags = field(Field::GuardFlags)?
+        .map(|value| {
+            u32::try_from(value).map_err(|_| malformed("GuardFlags exceeds the 32-bit range"))
+        })
+        .transpose()?;
+    let flags = raw_flags.map(guard_flag_record).transpose()?;
+    let dynamic_value_reloc_table_offset = number(Field::DynamicRelocOffset)?
+        .map(|value| {
+            u32::try_from(value)
+                .map_err(|_| malformed("Dynamic relocation-table offset exceeds the 32-bit range"))
+        })
+        .transpose()?;
+    let dynamic_value_reloc_table_section = number(Field::DynamicRelocSection)?
+        .map(|value| {
+            u16::try_from(value)
+                .map_err(|_| malformed("Dynamic relocation-table section exceeds the 16-bit range"))
+        })
+        .transpose()?;
     Ok(PeLoadConfigDirectory {
         directory,
         size,
@@ -349,8 +390,8 @@ fn read_load_config(
         guard_long_jump_target_count: number(Field::LongJumpCount)?,
         dynamic_value_reloc_table: raw(Field::DynamicRelocTable)?,
         chpe_metadata_pointer: raw(Field::ChpeMetadata)?,
-        dynamic_value_reloc_table_offset: number(Field::DynamicRelocOffset)?.map(|v| v as u32),
-        dynamic_value_reloc_table_section: number(Field::DynamicRelocSection)?.map(|v| v as u16),
+        dynamic_value_reloc_table_offset,
+        dynamic_value_reloc_table_section,
         guard_eh_continuation_table: located(Field::EhContinuationTable)?,
         guard_eh_continuation_count: number(Field::EhContinuationCount)?,
         guard_xfg_check_function_pointer: located(Field::XfgCheck)?,
@@ -432,7 +473,9 @@ fn field_layout(bits: u8, field: Field) -> (usize, usize) {
     }
 }
 
-fn guard_flag_record(raw: u32) -> (PeLoadConfigGuardFlags, Vec<PeLoadConfigInference>) {
+fn guard_flag_record(
+    raw: u32,
+) -> Result<(PeLoadConfigGuardFlags, Vec<PeLoadConfigInference>), PeLoadConfigFailure> {
     let flags: Vec<_> = GUARD_FLAGS
         .iter()
         .filter_map(|(bit, flag)| (raw & bit != 0).then_some(*flag))
@@ -447,15 +490,20 @@ fn guard_flag_record(raw: u32) -> (PeLoadConfigGuardFlags, Vec<PeLoadConfigInfer
             basis: format!("GuardFlags has {id} set. That bit is a linker claim; this inspection did not verify the corresponding instructions."),
         })
         .collect();
-    (
+    let stride = u8::try_from(raw >> 28)
+        .map_err(|_| malformed("GuardFlags function-table stride exceeds the 8-bit range"))?;
+    let cf_function_table_stride = 4_u8
+        .checked_add(stride)
+        .ok_or_else(|| malformed("GuardFlags function-table stride overflows"))?;
+    Ok((
         PeLoadConfigGuardFlags {
             raw,
             flags,
             unrecognized: raw & !(known | 0xf000_0000),
-            cf_function_table_stride: (4 + (raw >> 28)) as u8,
+            cf_function_table_stride,
         },
         inferences,
-    )
+    ))
 }
 
 fn locate(
@@ -472,7 +520,7 @@ fn locate(
             section: None,
         });
     }
-    let rva = rva_of(image.image_base, value);
+    let rva = rva_of(image.image_base, value)?;
     let offset = if rva.is_some() {
         match lookup.offset(u128::from(value), 1) {
             Ok(offset) => Some(to_u32(offset, "PE address file offset")?),
@@ -482,7 +530,10 @@ fn locate(
     } else {
         None
     };
-    let section = rva.map(|rva| sections.name(rva)).transpose()?.flatten();
+    let section = rva
+        .map(|section_rva| sections.name(section_rva))
+        .transpose()?
+        .flatten();
     Ok(PeLoadConfigLocated {
         va: hex(value),
         rva,
@@ -663,7 +714,7 @@ fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, PeLoadConfigFailure> {
         .ok_or_else(|| malformed("PE mapped range is invalid"))?;
     Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
-fn tls_alignment(value: u32) -> Option<u32> {
+fn tls_alignment(value: u32) -> Result<Option<u32>, PeLoadConfigFailure> {
     const ALIGNMENTS: [Option<u32>; 16] = [
         None,
         Some(1),
@@ -682,10 +733,24 @@ fn tls_alignment(value: u32) -> Option<u32> {
         Some(8192),
         None,
     ];
-    ALIGNMENTS[((value >> 20) & 0xf) as usize]
+    let alignment_code = u8::try_from((value >> 20) & 0xf)
+        .map_err(|_| malformed("PE TLS alignment code exceeds its four-bit field"))?;
+    let alignment_index = usize::from(alignment_code);
+    ALIGNMENTS
+        .get(alignment_index)
+        .copied()
+        .ok_or_else(|| malformed("PE TLS alignment code is outside the supported table"))
 }
-fn rva_of(base: u64, va: u64) -> Option<u32> {
-    va.checked_sub(base).and_then(|rva| u32::try_from(rva).ok())
+fn rva_of(base: u64, va: u64) -> Result<Option<u32>, PeLoadConfigFailure> {
+    let Some(relative_address) = va.checked_sub(base) else {
+        return Ok(None);
+    };
+    if relative_address > u64::from(u32::MAX) {
+        return Ok(None);
+    }
+    let report_rva = u32::try_from(relative_address)
+        .map_err(|_| malformed("PE address-derived RVA exceeds the 32-bit range"))?;
+    Ok(Some(report_rva))
 }
 fn fits_rva(rva: u64, size: u64) -> bool {
     size > 0 && rva <= RVA_END.saturating_sub(size)

@@ -170,10 +170,10 @@ fn limit_refusal(
     maximum: Option<usize>,
     message: String,
 ) -> AnalysisError {
-    let limits = maximum.map(|maximum| {
+    let limits = maximum.map(|maximum_count| {
         let mut limits = Map::new();
         limits.insert("boundary".into(), Value::from("structure"));
-        limits.insert("maximum".into(), Value::from(maximum));
+        limits.insert("maximum".into(), Value::from(maximum_count));
         limits
     });
     ResourceConstraintError::new(OPERATION, resource, message, limits)

@@ -49,10 +49,10 @@ fn base_limitations() -> Vec<String> {
         .collect()
 }
 
-/// Offsets and lengths inside the image; `parse_kernel_module` refuses images
-/// above the 512 MiB input ceiling first, so saturation is unreachable.
-fn as_u32(value: usize) -> u32 {
-    u32::try_from(value).unwrap_or(u32::MAX)
+fn exact_u32(value: usize, field: &str) -> Result<u32, KernelModuleFailure> {
+    u32::try_from(value).map_err(|_| KernelModuleFailure::Malformed {
+        message: format!("{field} exceeds the supported ELF report range"),
+    })
 }
 
 impl From<ElfImageFailure> for KernelModuleFailure {
@@ -84,17 +84,30 @@ impl Examined {
 /// The section's file range, when it lies inside the image.
 fn location(section: &ImageSection, file_bytes: usize) -> Option<ElfFileRange> {
     let range = file_range(file_bytes, section.offset, section.size)?;
-    Some(ElfFileRange {
-        offset: u32::try_from(range.start).ok()?,
-        bytes: u32::try_from(range.len()).ok()?,
-    })
+    let offset = match u32::try_from(range.start) {
+        Ok(offset) => offset,
+        Err(_) => return None,
+    };
+    let bytes = match u32::try_from(range.len()) {
+        Ok(bytes) => bytes,
+        Err(_) => return None,
+    };
+    Some(ElfFileRange { offset, bytes })
 }
 
-fn stored(bytes: &[u8], range: ElfFileRange) -> &[u8] {
-    let start = range.offset as usize;
-    bytes
-        .get(start..start + range.bytes as usize)
-        .unwrap_or_default()
+fn malformed_section_range() -> KernelModuleFailure {
+    KernelModuleFailure::Malformed {
+        message: "ELF section range is outside the file".to_owned(),
+    }
+}
+
+fn stored(bytes: &[u8], range: ElfFileRange) -> Result<&[u8], KernelModuleFailure> {
+    let start = usize::try_from(range.offset).map_err(|_| malformed_section_range())?;
+    let length = usize::try_from(range.bytes).map_err(|_| malformed_section_range())?;
+    let end = start
+        .checked_add(length)
+        .ok_or_else(malformed_section_range)?;
+    bytes.get(start..end).ok_or_else(malformed_section_range)
 }
 
 fn compression_codec(bytes: &[u8]) -> Option<KernelModuleCodec> {
@@ -189,7 +202,7 @@ fn parse_modinfo(
         entries: Vec::new(),
         reason: Some(reason),
     };
-    let Some(section) = section else {
+    let Some(section_record) = section else {
         return Ok(KernelModuleModinfo {
             status: absent_or_unknown(names_complete),
             location: None,
@@ -198,7 +211,8 @@ fn parse_modinfo(
             reason: None,
         });
     };
-    let found = location(section, bytes.len()).filter(|_| section.section_type != SHT_NOBITS);
+    let found =
+        location(section_record, bytes.len()).filter(|_| section_record.section_type != SHT_NOBITS);
     let Some(location) = found else {
         return Ok(closed(
             KernelModuleSectionStatus::Malformed,
@@ -207,30 +221,30 @@ fn parse_modinfo(
             ModinfoSectionReason::ModinfoSectionNotFileBacked,
         ));
     };
-    let stored = stored(bytes, location);
-    if section.compressed {
+    let stored_bytes = stored(bytes, location)?;
+    if section_record.compressed {
         return Ok(closed(
             KernelModuleSectionStatus::Unsupported,
             Some(location),
-            Some(Sha256Digest::of(stored)),
+            Some(Sha256Digest::of(stored_bytes)),
             ModinfoSectionReason::ModinfoSectionCompressed,
         ));
     }
     let mut entries = Vec::new();
     let mut at = 0;
-    while let Some(rest) = stored.get(at..).filter(|rest| !rest.is_empty()) {
+    while let Some(rest) = stored_bytes.get(at..).filter(|rest| !rest.is_empty()) {
         if rest.first() == Some(&0) {
             at += 1;
             continue;
         }
-        let end = rest.iter().position(|&byte| byte == 0);
-        let (record, raw) = match end {
-            Some(end) => (rest.split_at(end).0, rest.split_at(end + 1).0),
+        let entry_terminator = rest.iter().position(|&byte| byte == 0);
+        let (record, raw) = match entry_terminator {
+            Some(record_end) => (rest.split_at(record_end).0, rest.split_at(record_end + 1).0),
             None => (rest, rest),
         };
         examined.count += 1;
         examined.admit(examined.count)?;
-        let mut reason = end
+        let mut reason = entry_terminator
             .is_none()
             .then_some(ModinfoEntryReason::UnterminatedModinfoEntry);
         let (mut key, mut value) = (None, None);
@@ -239,8 +253,12 @@ fn parse_modinfo(
                 reason.get_or_insert(ModinfoEntryReason::ModinfoMissingSeparator);
             }
             Some(separator) => {
-                let (key_bytes, rest) = record.split_at(separator);
-                let value_bytes = rest.get(1..).unwrap_or_default();
+                let (key_bytes, after_key) = record.split_at(separator);
+                let Some((_, value_bytes)) = after_key.split_first() else {
+                    return Err(KernelModuleFailure::Malformed {
+                        message: "ELF .modinfo separator is outside its record".to_owned(),
+                    });
+                };
                 if key_bytes.is_empty() {
                     reason.get_or_insert(ModinfoEntryReason::ModinfoEmptyKey);
                 }
@@ -257,11 +275,18 @@ fn parse_modinfo(
                 }
             }
         }
+        let index = exact_u32(entries.len(), "ELF .modinfo entry index")?;
+        let relative_offset = exact_u32(at, "ELF .modinfo entry offset")?;
+        let offset = location
+            .offset
+            .checked_add(relative_offset)
+            .ok_or_else(malformed_section_range)?;
+        let entry_bytes = exact_u32(raw.len(), "ELF .modinfo entry size")?;
         entries.push(ModinfoEntry {
-            index: as_u32(entries.len()),
+            index,
             location: ElfFileRange {
-                offset: location.offset + as_u32(at),
-                bytes: as_u32(raw.len()),
+                offset,
+                bytes: entry_bytes,
             },
             key,
             value,
@@ -274,15 +299,15 @@ fn parse_modinfo(
             },
             reason,
         });
-        match end {
-            Some(end) => at += end + 1,
+        match entry_terminator {
+            Some(record_end) => at += record_end + 1,
             None => break,
         }
     }
     Ok(KernelModuleModinfo {
         status: KernelModuleSectionStatus::Present,
         location: Some(location),
-        sha256: Some(Sha256Digest::of(stored)),
+        sha256: Some(Sha256Digest::of(stored_bytes)),
         entries,
         reason: None,
     })
@@ -308,7 +333,7 @@ fn parse_versions(
         entries,
         reason,
     };
-    let Some(section) = section else {
+    let Some(section_record) = section else {
         return Ok(report(
             absent_or_unknown(names_complete),
             None,
@@ -317,7 +342,8 @@ fn parse_versions(
             None,
         ));
     };
-    let found = location(section, bytes.len()).filter(|_| section.section_type != SHT_NOBITS);
+    let found =
+        location(section_record, bytes.len()).filter(|_| section_record.section_type != SHT_NOBITS);
     let Some(location) = found else {
         return Ok(report(
             KernelModuleSectionStatus::Malformed,
@@ -327,9 +353,9 @@ fn parse_versions(
             Some(VersionSectionReason::VersionsSectionNotFileBacked),
         ));
     };
-    let stored = stored(bytes, location);
-    let sha256 = Some(Sha256Digest::of(stored));
-    if section.compressed {
+    let stored_bytes = stored(bytes, location)?;
+    let sha256 = Some(Sha256Digest::of(stored_bytes));
+    if section_record.compressed {
         return Ok(report(
             KernelModuleSectionStatus::Unsupported,
             Some(location),
@@ -338,8 +364,12 @@ fn parse_versions(
             Some(VersionSectionReason::VersionsSectionCompressed),
         ));
     }
-    let entry_bytes = KERNEL_MODULE_VERSION_ENTRY_BYTES as usize;
-    if !stored.len().is_multiple_of(entry_bytes) {
+    let entry_bytes = usize::try_from(KERNEL_MODULE_VERSION_ENTRY_BYTES).map_err(|_| {
+        KernelModuleFailure::Malformed {
+            message: "ELF __versions entry width exceeds host precision".to_owned(),
+        }
+    })?;
+    if !stored_bytes.len().is_multiple_of(entry_bytes) {
         return Ok(report(
             KernelModuleSectionStatus::Malformed,
             Some(location),
@@ -348,26 +378,60 @@ fn parse_versions(
             Some(VersionSectionReason::VersionsSizeNotMultiple),
         ));
     }
-    let count = (stored.len() / entry_bytes) as u64;
-    examined.admit(examined.count + count)?;
+    let count = u64::try_from(stored_bytes.len() / entry_bytes).map_err(|_| {
+        KernelModuleFailure::Capacity {
+            max_entries: examined.max_entries,
+        }
+    })?;
+    let next_count = examined
+        .count
+        .checked_add(count)
+        .ok_or(KernelModuleFailure::Capacity {
+            max_entries: examined.max_entries,
+        })?;
+    examined.admit(next_count)?;
     let endian = image.endian;
-    let entries = stored
+    let entries = stored_bytes
         .chunks_exact(entry_bytes)
         .enumerate()
         .map(|(index, record)| {
             let crc = match image.class {
-                ElfClass::Elf64 => KernelSymbolCrc::Elf64(endian.u64(record, 0).unwrap_or(0)),
-                ElfClass::Elf32 => KernelSymbolCrc::Elf32(endian.u32(record, 0).unwrap_or(0)),
+                ElfClass::Elf64 => {
+                    KernelSymbolCrc::Elf64(endian.u64(record, 0).ok_or_else(|| {
+                        KernelModuleFailure::Malformed {
+                            message: "ELF __versions record is truncated".to_owned(),
+                        }
+                    })?)
+                }
+                ElfClass::Elf32 => {
+                    KernelSymbolCrc::Elf32(endian.u32(record, 0).ok_or_else(|| {
+                        KernelModuleFailure::Malformed {
+                            message: "ELF __versions record is truncated".to_owned(),
+                        }
+                    })?)
+                }
             };
-            let field = record.get(crc_bytes..).unwrap_or_default();
+            let field = record
+                .get(crc_bytes..)
+                .ok_or_else(|| KernelModuleFailure::Malformed {
+                    message: "ELF __versions record is truncated".to_owned(),
+                })?;
             let name = field
                 .iter()
                 .position(|&byte| byte == 0)
                 .map(|end| latin1(field.split_at(end).0));
-            KernelModuleVersionEntry {
-                index: as_u32(index),
+            let record_offset_bytes = index
+                .checked_mul(entry_bytes)
+                .ok_or_else(malformed_section_range)?;
+            let record_offset_u32 = exact_u32(record_offset_bytes, "ELF __versions entry offset")?;
+            let absolute_record_offset = location
+                .offset
+                .checked_add(record_offset_u32)
+                .ok_or_else(malformed_section_range)?;
+            Ok(KernelModuleVersionEntry {
+                index: exact_u32(index, "ELF __versions entry index")?,
                 location: ElfFileRange {
-                    offset: location.offset + as_u32(index * entry_bytes),
+                    offset: absolute_record_offset,
                     bytes: KERNEL_MODULE_VERSION_ENTRY_BYTES,
                 },
                 crc_hex: crc,
@@ -380,10 +444,10 @@ fn parse_versions(
                     .is_none()
                     .then_some(VersionEntryReason::VersionNameUnterminated),
                 name,
-            }
+            })
         })
-        .collect();
-    examined.count += count;
+        .collect::<Result<Vec<_>, KernelModuleFailure>>()?;
+    examined.count = next_count;
     Ok(report(
         KernelModuleSectionStatus::Present,
         Some(location),
@@ -401,11 +465,13 @@ fn this_module(
     let (status, location) = match section {
         None if names_complete => (ThisModuleStatus::Absent, None),
         None => (ThisModuleStatus::Unknown, None),
-        Some(section) => match location(section, file_bytes)
-            .filter(|_| section.section_type != SHT_NOBITS)
+        Some(section_record) => match location(section_record, file_bytes)
+            .filter(|_| section_record.section_type != SHT_NOBITS)
         {
             None => (ThisModuleStatus::Present, None),
-            Some(location) if section.compressed => (ThisModuleStatus::Unsupported, Some(location)),
+            Some(location) if section_record.compressed => {
+                (ThisModuleStatus::Unsupported, Some(location))
+            }
             Some(location) => (ThisModuleStatus::Present, Some(location)),
         },
     };
@@ -423,7 +489,7 @@ fn sized(
     limitations: &mut Vec<String>,
     label: &str,
 ) -> KernelModuleSizedSection {
-    let Some(section) = section else {
+    let Some(section_record) = section else {
         return KernelModuleSizedSection {
             status: if names_complete {
                 SizedSectionStatus::Absent
@@ -436,7 +502,7 @@ fn sized(
         };
     };
     let Some(location) =
-        location(section, file_bytes).filter(|_| section.section_type != SHT_NOBITS)
+        location(section_record, file_bytes).filter(|_| section_record.section_type != SHT_NOBITS)
     else {
         limitations.push(format!(
             "{label} is declared but not file-backed, so its size is unknown."
@@ -448,7 +514,7 @@ fn sized(
             compressed: None,
         };
     };
-    if section.compressed {
+    if section_record.compressed {
         limitations.push(format!(
             "{label} is stored compressed. The reported size is the file-backed storage size; the decoded size is unknown."
         ));
@@ -457,7 +523,7 @@ fn sized(
         status: SizedSectionStatus::Present,
         location: Some(location),
         bytes: Some(location.bytes),
-        compressed: Some(section.compressed),
+        compressed: Some(section_record.compressed),
     }
 }
 
@@ -472,12 +538,35 @@ fn parse_signature(bytes: &[u8]) -> ModuleSignature {
     if !bytes.ends_with(MODULE_SIGNATURE_MAGIC) {
         return report(ModuleSignatureStatus::Absent, None, None, None, None);
     }
+    let truncated = |magic| {
+        report(
+            ModuleSignatureStatus::Malformed,
+            magic,
+            None,
+            None,
+            Some(SignatureReason::SignatureTrailerTruncated),
+        )
+    };
     let magic_offset = bytes.len() - MODULE_SIGNATURE_MAGIC.len();
+    let magic_offset_u32 = match exact_u32(magic_offset, "module signature magic offset") {
+        Ok(offset) => offset,
+        Err(_) => return truncated(None),
+    };
+    let magic_bytes = match exact_u32(
+        MODULE_SIGNATURE_MAGIC.len(),
+        "module signature magic length",
+    ) {
+        Ok(magic_length) => magic_length,
+        Err(_) => return truncated(None),
+    };
     let magic = Some(ElfFileRange {
-        offset: as_u32(magic_offset),
-        bytes: as_u32(MODULE_SIGNATURE_MAGIC.len()),
+        offset: magic_offset_u32,
+        bytes: magic_bytes,
     });
-    let info_bytes = MODULE_SIGNATURE_INFO_BYTES as usize;
+    let info_bytes = match usize::try_from(MODULE_SIGNATURE_INFO_BYTES) {
+        Ok(info_length) => info_length,
+        Err(_) => return truncated(magic),
+    };
     let Some(info_offset) = magic_offset.checked_sub(info_bytes) else {
         return report(
             ModuleSignatureStatus::Malformed,
@@ -487,28 +576,78 @@ fn parse_signature(bytes: &[u8]) -> ModuleSignature {
             Some(SignatureReason::SignatureTrailerTruncated),
         );
     };
-    let field = bytes.get(info_offset..magic_offset).unwrap_or_default();
-    let byte = |at: usize| field.get(at).copied().unwrap_or(0);
-    let sig_len = field
-        .get(8..12)
-        .and_then(|word| word.first_chunk::<4>())
-        .map_or(0, |word| u32::from_be_bytes(*word));
+    let info_offset_u32 = match exact_u32(info_offset, "module signature info offset") {
+        Ok(offset) => offset,
+        Err(_) => return truncated(magic),
+    };
+    let Some(field) = bytes.get(info_offset..magic_offset) else {
+        return report(
+            ModuleSignatureStatus::Malformed,
+            magic,
+            None,
+            None,
+            Some(SignatureReason::SignatureTrailerTruncated),
+        );
+    };
+    let Some(
+        [
+            algo,
+            hash,
+            id_type,
+            signer_len,
+            key_id_len,
+            pad0,
+            pad1,
+            pad2,
+        ],
+    ) = field.first_chunk::<8>().copied()
+    else {
+        return report(
+            ModuleSignatureStatus::Malformed,
+            magic,
+            None,
+            None,
+            Some(SignatureReason::SignatureTrailerTruncated),
+        );
+    };
+    let Some(sig_len_bytes) = field.get(8..12).and_then(|word| word.first_chunk::<4>()) else {
+        return report(
+            ModuleSignatureStatus::Malformed,
+            magic,
+            None,
+            None,
+            Some(SignatureReason::SignatureTrailerTruncated),
+        );
+    };
+    let sig_len = u32::from_be_bytes(*sig_len_bytes);
     let info = ModuleSignatureInfo {
         location: ElfFileRange {
-            offset: as_u32(info_offset),
+            offset: info_offset_u32,
             bytes: MODULE_SIGNATURE_INFO_BYTES,
         },
-        algo: byte(0),
-        hash: byte(1),
-        id_type: byte(2),
-        signer_len: byte(3),
-        key_id_len: byte(4),
-        pad: [byte(5), byte(6), byte(7)],
+        algo,
+        hash,
+        id_type,
+        signer_len,
+        key_id_len,
+        pad: [pad0, pad1, pad2],
         sig_len,
     };
+    let signature_length = match usize::try_from(sig_len) {
+        Ok(length) => length,
+        Err(_) => {
+            return report(
+                ModuleSignatureStatus::Malformed,
+                magic,
+                Some(info),
+                None,
+                Some(SignatureReason::SignatureLengthInconsistent),
+            );
+        }
+    };
     let Some(pkcs7_offset) = info_offset
-        .checked_sub(sig_len as usize)
-        .filter(|_| (sig_len as usize) < info_offset)
+        .checked_sub(signature_length)
+        .filter(|_| signature_length < info_offset)
     else {
         return report(
             ModuleSignatureStatus::Malformed,
@@ -541,14 +680,34 @@ fn parse_signature(bytes: &[u8]) -> ModuleSignature {
             Some(SignatureReason::SignatureParametersNonzero),
         );
     }
-    let pkcs7 = bytes.get(pkcs7_offset..info_offset).unwrap_or_default();
+    let pkcs7_offset_u32 = match exact_u32(pkcs7_offset, "module signature PKCS#7 offset") {
+        Ok(offset) => offset,
+        Err(_) => {
+            return report(
+                ModuleSignatureStatus::Malformed,
+                magic,
+                Some(info),
+                None,
+                Some(SignatureReason::SignatureLengthInconsistent),
+            );
+        }
+    };
+    let Some(pkcs7) = bytes.get(pkcs7_offset..info_offset) else {
+        return report(
+            ModuleSignatureStatus::Malformed,
+            magic,
+            Some(info),
+            None,
+            Some(SignatureReason::SignatureLengthInconsistent),
+        );
+    };
     report(
         ModuleSignatureStatus::Present,
         magic,
         Some(info),
         Some(ModuleSignaturePkcs7 {
             location: ElfFileRange {
-                offset: as_u32(pkcs7_offset),
+                offset: pkcs7_offset_u32,
                 bytes: sig_len,
             },
             sha256: Sha256Digest::of(pkcs7),
@@ -699,8 +858,19 @@ pub fn parse_kernel_module(
         ));
     }
     // Each listed section repeats its name, so the list shares the entry budget.
-    examined.count += ksymtab.len() as u64;
-    examined.admit(examined.count)?;
+    let ksymtab_count =
+        u64::try_from(ksymtab.len()).map_err(|_| KernelModuleFailure::Capacity {
+            max_entries: examined.max_entries,
+        })?;
+    let examined_count =
+        examined
+            .count
+            .checked_add(ksymtab_count)
+            .ok_or(KernelModuleFailure::Capacity {
+                max_entries: examined.max_entries,
+            })?;
+    examined.admit(examined_count)?;
+    examined.count = examined_count;
     if !names_complete {
         limitations.push("Section names are incomplete, so a missing .modinfo, __versions, this_module, __ksymtab, .init.text, or .exit.text section is unknown rather than absent.".to_owned());
     }
@@ -726,7 +896,10 @@ pub fn parse_kernel_module(
         &mut limitations,
         ".exit.text",
     );
-    let examined_entries = as_u32(usize::try_from(examined.count).unwrap_or(usize::MAX));
+    let examined_entries =
+        u32::try_from(examined.count).map_err(|_| KernelModuleFailure::Malformed {
+            message: "Kernel module examined-entry count exceeds the report range".to_owned(),
+        })?;
     Ok(header_facts(KernelModule {
         applicability: KernelModuleApplicability::Applicable,
         modinfo: Some(modinfo),

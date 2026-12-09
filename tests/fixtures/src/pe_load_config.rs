@@ -51,12 +51,12 @@ pub fn image(bits: u8) -> Vec<u8> {
     let base = if wide { BASE64 } else { u64::from(BASE32) };
     let width = if wide { 8 } else { 4 };
     let va = |rva: u32| base + u64::from(rva);
-    let putptr = |bytes: &mut Vec<u8>, offset: usize, value: u64| {
+    let putptr = |image_bytes: &mut Vec<u8>, offset: usize, value: u64| {
         if wide {
-            put64(bytes, offset, value);
+            put64(image_bytes, offset, value);
         } else {
             let narrow = u32::try_from(value).expect("PE32 virtual address fits u32");
-            put32(bytes, offset, narrow);
+            put32(image_bytes, offset, narrow);
         }
     };
     putptr(&mut bytes, data_file, va(0x1280));

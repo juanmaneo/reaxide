@@ -73,7 +73,7 @@ pub(super) fn read_symbols(
         ));
     }
 
-    let Some(dynamic) = dynamic else {
+    let Some(dynamic_table) = dynamic else {
         return Ok(match section {
             None => SymbolScan::Absent,
             Some(_) => SymbolScan::unresolved(
@@ -81,7 +81,7 @@ pub(super) fn read_symbols(
             ),
         });
     };
-    let Some(symtab) = dynamic.entry(dt_symtab()) else {
+    let Some(symtab) = dynamic_table.entry(dt_symtab()) else {
         return Ok(match section {
             None => SymbolScan::Absent,
             Some(_) => SymbolScan::unresolved(
@@ -91,35 +91,50 @@ pub(super) fn read_symbols(
     };
 
     let width = class.symbol_bytes();
-    if dynamic
+    let width_u64 = u64::try_from(width).map_err(|_| {
+        ElfHardeningFailure::malformed("ELF symbol width exceeds exact host precision")
+    })?;
+    if dynamic_table
         .entry(dt_syment())
-        .is_some_and(|entry| entry.value != width as u64)
+        .is_some_and(|entry| entry.value != width_u64)
     {
         return Err(ElfHardeningFailure::malformed(
             "ELF DT_SYMENT does not match the ELF class symbol width",
         ));
     }
-    let (Some(strings), Some(string_file_offset)) = (dynamic.strings, dynamic.string_file_offset)
+    let (Some(strings), Some(string_file_offset)) =
+        (dynamic_table.strings, dynamic_table.string_file_offset)
     else {
         return Err(ElfHardeningFailure::malformed(
             "ELF DT_SYMTAB is present without a dynamic string table",
         ));
     };
 
-    let count = match symbol_count(bytes, dynamic, endian, class.word_bytes(), loads, signal)? {
+    let count_candidate = match symbol_count(
+        bytes,
+        dynamic_table,
+        endian,
+        class.word_bytes(),
+        loads,
+        signal,
+    )? {
         Some(count) => Some(count),
-        None => agreeing_section_count(sections, section, dynamic, symtab.value, width, loads)?,
+        None => {
+            agreeing_section_count(sections, section, dynamic_table, symtab.value, width, loads)?
+        }
     };
-    let Some(count) = count else {
-        return Ok(SymbolScan::unresolved(if dynamic.has(dt_gnu_hash()) {
-            "DT_GNU_HASH has no hashed symbols and no agreeing SHT_DYNSYM section gives the count, so the dynamic symbol table could not be read."
-        } else {
-            "Neither DT_HASH nor DT_GNU_HASH is present and no agreeing SHT_DYNSYM section gives the count, so the dynamic symbol table could not be read."
-        }));
+    let Some(symbol_count) = count_candidate else {
+        return Ok(SymbolScan::unresolved(
+            if dynamic_table.has(dt_gnu_hash()) {
+                "DT_GNU_HASH has no hashed symbols and no agreeing SHT_DYNSYM section gives the count, so the dynamic symbol table could not be read."
+            } else {
+                "Neither DT_HASH nor DT_GNU_HASH is present and no agreeing SHT_DYNSYM section gives the count, so the dynamic symbol table could not be read."
+            },
+        ));
     };
-    admit_count(count, "ELF dynamic symbol table")?;
+    admit_count(symbol_count, "ELF dynamic symbol table")?;
 
-    let table_size = count.checked_mul(width as u64).ok_or_else(|| {
+    let table_size = symbol_count.checked_mul(width_u64).ok_or_else(|| {
         ElfHardeningFailure::malformed("ELF dynamic symbol table extends outside the file")
     })?;
     let mapping = map_virtual_address(loads, symtab.value, table_size)?;
@@ -134,14 +149,14 @@ pub(super) fn read_symbols(
     let table = bytes.get(mapping.offset..end).ok_or_else(|| {
         ElfHardeningFailure::malformed("ELF dynamic symbol table extends outside the file")
     })?;
-    let count = usize::try_from(count).map_err(|_| {
+    let host_count = usize::try_from(symbol_count).map_err(|_| {
         ElfHardeningFailure::malformed("ELF dynamic symbol table exceeds exact host precision")
     })?;
 
     read_symbol_names(
         SymbolTable {
             bytes: table,
-            count,
+            count: host_count,
             width,
             endian,
         },
@@ -161,11 +176,12 @@ fn agreeing_section_count(
     width: usize,
     loads: &[&ProgramRecord],
 ) -> Result<Option<u64>, ElfHardeningFailure> {
-    let Some(dynsym) = dynsym else {
+    let Some(dynsym_section) = dynsym else {
         return Ok(None);
     };
-    let Some(strings_index) = usize::try_from(dynsym.header.link).ok() else {
-        return Ok(None);
+    let strings_index = match usize::try_from(dynsym_section.header.link) {
+        Ok(index) => index,
+        Err(_) => return Ok(None),
     };
     let Some(strings) = sections.get(strings_index) else {
         return Ok(None);
@@ -179,7 +195,7 @@ fn agreeing_section_count(
     let Some(string_file_offset) = dynamic.string_file_offset else {
         return Ok(None);
     };
-    if dynsym.header.address != symtab_address
+    if dynsym_section.header.address != symtab_address
         || strings.header.address != string_address
         || strings.header.size != string_size
         || strings.header.offset != string_file_offset
@@ -187,17 +203,22 @@ fn agreeing_section_count(
         return Ok(None);
     }
 
-    let entry_size = if dynsym.header.entry_size == 0 {
-        width as u64
+    let entry_size = if dynsym_section.header.entry_size == 0 {
+        u64::try_from(width).map_err(|_| {
+            ElfHardeningFailure::malformed("ELF symbol width exceeds exact host precision")
+        })?
     } else {
-        dynsym.header.entry_size
+        dynsym_section.header.entry_size
     };
-    if entry_size != width as u64 {
+    let width_u64 = u64::try_from(width).map_err(|_| {
+        ElfHardeningFailure::malformed("ELF symbol width exceeds exact host precision")
+    })?;
+    if entry_size != width_u64 {
         return Err(ElfHardeningFailure::malformed(
             "ELF SHT_DYNSYM entry size does not match the ELF class",
         ));
     }
-    let size = exact(dynsym.header.size, "SHT_DYNSYM size")?;
+    let size = exact(dynsym_section.header.size, "SHT_DYNSYM size")?;
     if !size.is_multiple_of(width) {
         return Err(ElfHardeningFailure::malformed(
             "ELF SHT_DYNSYM size is not a whole number of symbols",
@@ -208,8 +229,8 @@ fn agreeing_section_count(
     })?;
     admit_count(count, "ELF dynamic symbol table")?;
 
-    let mapping = map_virtual_address(loads, symtab_address, dynsym.header.size)?;
-    let section_offset = exact(dynsym.header.offset, "SHT_DYNSYM offset")?;
+    let mapping = map_virtual_address(loads, symtab_address, dynsym_section.header.size)?;
+    let section_offset = exact(dynsym_section.header.offset, "SHT_DYNSYM offset")?;
     if mapping.offset != section_offset {
         return Ok(None);
     }
@@ -266,8 +287,14 @@ fn read_symbol_names(
             name_offset,
             MAX_BINARY_HARDENING_SYMBOL_NAME_BYTES,
         );
-        scanned =
-            scanned.saturating_add(u64::try_from(observed.examined_bytes()).unwrap_or(u64::MAX));
+        let examined_bytes = u64::try_from(observed.examined_bytes()).map_err(|_| {
+            ElfHardeningFailure::malformed(
+                "ELF symbol-name scan length exceeds exact host precision",
+            )
+        })?;
+        scanned = scanned.checked_add(examined_bytes).ok_or_else(|| {
+            ElfHardeningFailure::malformed("ELF symbol-name scan length overflows")
+        })?;
         if scanned > MAX_BINARY_HARDENING_SYMBOL_SCAN_BYTES {
             return Ok(SymbolScan::Unresolved {
                 reason: format!(

@@ -61,9 +61,9 @@ fn empty_elf64() -> Vec<u8> {
     bytes
 }
 
-fn resource_constraint(error: &AnalysisError) -> &ResourceConstraintError {
-    match error.kind() {
-        AnalysisErrorKind::ResourceConstraint(error) => error,
+fn resource_constraint(analysis_error: &AnalysisError) -> &ResourceConstraintError {
+    match analysis_error.kind() {
+        AnalysisErrorKind::ResourceConstraint(constraint) => constraint,
         other => panic!("expected a resource constraint, received {other:?}"),
     }
 }
@@ -92,7 +92,10 @@ fn pe_dispatch_preserves_the_stable_read_identity() {
     };
     assert_eq!(artifact.path, path);
     assert_eq!(artifact.sha256, Sha256Digest::of(&bytes));
-    assert_eq!(artifact.bytes as usize, bytes.len());
+    assert_eq!(
+        artifact.bytes,
+        u32::try_from(bytes.len()).expect("fixture artifact size fits u32")
+    );
     assert!(exports.is_empty());
     assert_eq!(coverage.exports, 0);
 }
@@ -117,7 +120,10 @@ fn elf_dispatch_preserves_identity_and_returns_parser_coverage() {
     };
     assert_eq!(artifact.path, path);
     assert_eq!(artifact.sha256, Sha256Digest::of(&bytes));
-    assert_eq!(artifact.bytes as usize, bytes.len());
+    assert_eq!(
+        artifact.bytes,
+        u32::try_from(bytes.len()).expect("fixture artifact size fits u32")
+    );
     assert_eq!(
         coverage.status,
         rea_domain::native::native_exports::NativeExportsCoverageStatus::Unsupported
@@ -268,13 +274,13 @@ fn maps_cancellation_and_file_size_refusals() {
 
     let mut input = InspectNativeExportsInput::new(&path);
     input.max_file_bytes = 64;
-    let error = NativeExportsProvider
+    let file_size_error = NativeExportsProvider
         .inspect(&input, &CancellationSignal::new())
         .expect_err("the stable read exceeds the caller-selected bound");
-    let constraint = resource_constraint(&error);
-    assert_eq!(constraint.resource, ResourceKind::FileSize);
+    let file_size_constraint = resource_constraint(&file_size_error);
+    assert_eq!(file_size_constraint.resource, ResourceKind::FileSize);
     assert_eq!(
-        constraint
+        file_size_constraint
             .reported_limits
             .as_ref()
             .and_then(|limits| limits.get("max_file_bytes")),
@@ -283,10 +289,13 @@ fn maps_cancellation_and_file_size_refusals() {
 
     let signal = CancellationSignal::new();
     signal.cancel();
-    let error = NativeExportsProvider
+    let cancellation_error = NativeExportsProvider
         .inspect(&InspectNativeExportsInput::new(path), &signal)
         .expect_err("a cancelled stable read is refused");
-    assert!(matches!(error.kind(), AnalysisErrorKind::Cancelled(_)));
+    assert!(matches!(
+        cancellation_error.kind(),
+        AnalysisErrorKind::Cancelled(_)
+    ));
 }
 
 #[test]

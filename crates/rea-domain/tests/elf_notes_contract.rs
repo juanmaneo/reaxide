@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use rea_domain::error::{InputIssue, InputIssueReason};
+use rea_domain::input::InputObject;
 use rea_domain::native::elf::{ElfObjectTypeName, HexBytes};
 use rea_domain::native::elf_notes::{
     ElfNoteTypeName, HexWord, InspectElfNotesInput, MAX_INSPECT_ELF_NOTE_ENTRIES,
@@ -120,6 +121,18 @@ fn input_accepts_the_budget_ceilings_including_integral_floats() {
             MAX_INSPECT_ELF_NOTE_ENTRIES
         ),
         "an integral float and the exact ceiling should both be admitted"
+    );
+}
+
+#[test]
+fn integral_float_above_u64_is_not_saturated_to_the_maximum() {
+    let raw = json!({"count": 18_446_744_073_709_551_616.0});
+    let mut object = InputObject::new(Some(&raw)).expect("object input should be admitted");
+    assert_eq!(object.optional_integer("count", 0, u64::MAX), None);
+    assert_eq!(
+        object.finish(),
+        Err(vec![range("count", None, Some(u64::MAX))]),
+        "a float just beyond the u64 range should be out of range, not saturated"
     );
 }
 

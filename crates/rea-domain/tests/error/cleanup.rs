@@ -532,8 +532,8 @@ fn keeps_a_retry_offer_with_the_owner_of_the_composed_resources() {
     assert!(unbound.get("recovery").is_none());
     assert_eq!(unbound["remediation"]["action"], owner_remediation.as_str());
 
-    let composed = composed.bind_cleanup_retry(CleanupRetry::CloseBinary);
-    let offered = continuing(&composed);
+    let retry_composed = composed.bind_cleanup_retry(CleanupRetry::CloseBinary);
+    let offered = continuing(&retry_composed);
     assert_matches(
         &offered,
         &json!({
@@ -547,8 +547,8 @@ fn keeps_a_retry_offer_with_the_owner_of_the_composed_resources() {
     assert_eq!(action.matches(retry_action.as_str()).count(), 1);
 
     handle.resolve();
-    assert!(!composed.cleanup_incomplete());
-    let released = continuing(&composed);
+    assert!(!retry_composed.cleanup_incomplete());
+    let released = continuing(&retry_composed);
     assert_eq!(released["code"], "cancelled");
     assert!(released.get("recovery").is_none());
 }

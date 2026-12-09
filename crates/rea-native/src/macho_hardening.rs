@@ -143,7 +143,11 @@ pub fn parse_macho_hardening(
         match result {
             Ok(image) => images.push(image),
             Err(MachOHardeningFailure::Malformed(reason)) if !slice.thin => {
-                let header = parse_header(bytes, slice.clone()).ok();
+                let header = match parse_header(bytes, slice.clone()) {
+                    Ok(header) => Some(header),
+                    Err(MachOHardeningFailure::Malformed(_)) => None,
+                    Err(failure) => return Err(failure),
+                };
                 images.push(failed_image(
                     slice,
                     BinaryHardeningImageStatus::Malformed,
@@ -169,6 +173,8 @@ fn macho_slices(bytes: &[u8]) -> Result<(Vec<SliceRef>, bool), MachOHardeningFai
     let Some(magic) = bytes.get(..4) else {
         return Err(unsupported_format());
     };
+    let file_size = u64::try_from(bytes.len())
+        .map_err(|_| malformed("Mach-O file size exceeds the supported range"))?;
     if bytes.starts_with(&[0xca, 0xfe, 0xba, 0xbe])
         && bytes.len() <= crate::jvm_class_identity::MAX_JVM_CLASS_IDENTITY_BYTES
         && crate::jvm_class_identity::is_jvm_class_file(bytes)
@@ -176,7 +182,7 @@ fn macho_slices(bytes: &[u8]) -> Result<(Vec<SliceRef>, bool), MachOHardeningFai
         return Err(unsupported_format());
     }
     if thin_magic(magic).is_some() || big_endian_thin_magic(magic) {
-        let (_, little) = parse_thin_header(bytes, 0, bytes.len() as u64)?;
+        let (_, little) = parse_thin_header(bytes, 0, file_size)?;
         if !little {
             return Err(MachOHardeningFailure::Unsupported(
                 "big-endian Mach-O images are not supported".to_owned(),
@@ -188,7 +194,7 @@ fn macho_slices(bytes: &[u8]) -> Result<(Vec<SliceRef>, bool), MachOHardeningFai
                 hidden: false,
                 index: 0,
                 offset: 0,
-                size: bytes.len() as u64,
+                size: file_size,
                 cpu_type: 0,
                 cpu_subtype: 0,
                 range_issue: None,
@@ -218,19 +224,34 @@ fn macho_slices(bytes: &[u8]) -> Result<(Vec<SliceRef>, bool), MachOHardeningFai
         ));
     }
     let entry_size = if wide { 32usize } else { 20usize };
+    let architecture_count = usize::try_from(count)
+        .map_err(|_| malformed("FAT architecture count exceeds the addressable range"))?;
     let table_end = 8usize
         .checked_add(
-            (count as usize)
+            architecture_count
                 .checked_mul(entry_size)
                 .ok_or_else(|| malformed("FAT table size overflows"))?,
         )
         .ok_or_else(|| malformed("FAT table size overflows"))?;
+    let table_end_u64 = u64::try_from(table_end)
+        .map_err(|_| malformed("FAT table size exceeds the supported range"))?;
     if table_end > bytes.len() {
         return Err(malformed("FAT table is truncated"));
     }
-    let mut slices = Vec::with_capacity(count as usize + usize::from(!wide));
+    let slice_capacity = architecture_count
+        .checked_add(usize::from(!wide))
+        .ok_or_else(|| malformed("FAT architecture count overflows"))?;
+    let mut slices = Vec::with_capacity(slice_capacity);
     for index in 0..count {
-        let at = 8 + index as usize * entry_size;
+        let table_index = usize::try_from(index)
+            .map_err(|_| malformed("FAT architecture index exceeds the addressable range"))?;
+        let at = 8usize
+            .checked_add(
+                table_index
+                    .checked_mul(entry_size)
+                    .ok_or_else(|| malformed("FAT architecture offset overflows"))?,
+            )
+            .ok_or_else(|| malformed("FAT architecture offset overflows"))?;
         let cpu_type = read_u32(bytes, at, little)
             .ok_or_else(|| malformed("FAT architecture table is truncated"))?;
         let cpu_subtype = read_u32(bytes, at + 4, little)
@@ -258,14 +279,8 @@ fn macho_slices(bytes: &[u8]) -> Result<(Vec<SliceRef>, bool), MachOHardeningFai
                     .ok_or_else(|| malformed("FAT architecture table is truncated"))?,
             )
         };
-        let range_issue = validate_fat_range(
-            index,
-            offset,
-            size,
-            alignment,
-            table_end as u64,
-            bytes.len() as u64,
-        );
+        let range_issue =
+            validate_fat_range(index, offset, size, alignment, table_end_u64, file_size);
         slices.push(SliceRef {
             thin: false,
             hidden: false,
@@ -278,11 +293,11 @@ fn macho_slices(bytes: &[u8]) -> Result<(Vec<SliceRef>, bool), MachOHardeningFai
         });
     }
     if !wide {
-        append_apple_hidden_arm64_row(bytes, table_end as u64, count, little, &mut slices);
+        append_apple_hidden_arm64_row(bytes, table_end_u64, file_size, count, little, &mut slices);
     }
     let declared: Vec<_> = slices
         .iter()
-        .take(count as usize)
+        .take(architecture_count)
         .filter(|slice| slice.range_issue.is_none())
         .collect();
     let mut ordered = declared.clone();
@@ -304,22 +319,30 @@ fn macho_slices(bytes: &[u8]) -> Result<(Vec<SliceRef>, bool), MachOHardeningFai
 fn append_apple_hidden_arm64_row(
     bytes: &[u8],
     table_end: u64,
+    file_size: u64,
     count: u32,
     little: bool,
     slices: &mut Vec<SliceRef>,
 ) {
+    let declared_count = match usize::try_from(count) {
+        Ok(declared_count) => declared_count,
+        Err(_) => return,
+    };
     if table_end.checked_add(20).is_none_or(|end| {
-        end > bytes.len() as u64
+        end > file_size
             || slices
                 .iter()
-                .take(count as usize)
+                .take(declared_count)
                 .map(|slice| slice.offset)
                 .min()
                 .is_none_or(|first_offset| end > first_offset)
     }) {
         return;
     }
-    let at = table_end as usize;
+    let at = match usize::try_from(table_end) {
+        Ok(table_end_offset) => table_end_offset,
+        Err(_) => return,
+    };
     let Some(cpu_type) = read_u32(bytes, at, little) else {
         return;
     };
@@ -345,11 +368,11 @@ fn append_apple_hidden_arm64_row(
         u64::from(size),
         alignment,
         hidden_end,
-        bytes.len() as u64,
+        file_size,
     );
     if range_issue.is_none() {
         let hidden_range = u64::from(offset)..u64::from(offset) + u64::from(size);
-        if let Some(other) = slices.iter().take(count as usize).find(|slice| {
+        if let Some(other) = slices.iter().take(declared_count).find(|slice| {
             slice.range_issue.is_none()
                 && hidden_range.start < slice.offset.saturating_add(slice.size)
                 && slice.offset < hidden_range.end
@@ -400,8 +423,8 @@ fn validate_fat_range(
             ),
         });
     }
-    let alignment = 1u64 << alignment;
-    if !offset.is_multiple_of(alignment) {
+    let alignment_bytes = 1u64 << alignment;
+    if !offset.is_multiple_of(alignment_bytes) {
         return Some(RangeIssue {
             unknown: false,
             reason: format!("FAT architecture {index} offset is not aligned to 2^{alignment}"),
@@ -468,9 +491,10 @@ fn parse_header(bytes: &[u8], slice: SliceRef) -> Result<MachHeader, MachOHarden
             header.command_bytes, MAX_LOAD_COMMAND_BYTES
         )));
     }
+    let command_bytes = usize_from_u32(header.command_bytes, "Mach-O load-command size")?;
     let commands_end = header
         .size
-        .checked_add(header.command_bytes as usize)
+        .checked_add(command_bytes)
         .ok_or_else(|| malformed("Mach-O load-command range overflows"))?;
     if commands_end > size {
         return Err(malformed(format!(
@@ -548,11 +572,12 @@ fn read_commands(
         .map_err(|_| malformed("Mach-O slice offset cannot be represented"))?;
     let slice_size = usize::try_from(slice.size)
         .map_err(|_| malformed("Mach-O slice size cannot be represented"))?;
+    let command_bytes = usize_from_u32(header.command_bytes, "Mach-O load-command size")?;
     let table_start = base
         .checked_add(header.size)
         .ok_or_else(|| malformed("Mach-O command table offset overflows"))?;
     let table_end = table_start
-        .checked_add(header.command_bytes as usize)
+        .checked_add(command_bytes)
         .ok_or_else(|| malformed("Mach-O command table range overflows"))?;
     if table_end > bytes.len() || table_end > base.saturating_add(slice_size) {
         return Err(malformed(
@@ -571,10 +596,7 @@ fn read_commands(
     let mut encryption_result = None;
     for index in 0..header.command_count {
         ensure_active(signal)?;
-        if offset
-            .checked_add(8)
-            .is_none_or(|end| end > header.command_bytes as usize)
-        {
+        if offset.checked_add(8).is_none_or(|end| end > command_bytes) {
             return Err(malformed(format!(
                 "load command {index} starts beyond sizeofcmds"
             )));
@@ -582,13 +604,12 @@ fn read_commands(
         let at = table_start + offset;
         let command = read_u32(bytes, at, true)
             .ok_or_else(|| malformed(format!("load command {index} header is truncated")))?;
-        let size = read_u32(bytes, at + 4, true)
-            .ok_or_else(|| malformed(format!("load command {index} header is truncated")))?
-            as usize;
-        if size < 8
-            || !size.is_multiple_of(alignment)
-            || size > header.command_bytes as usize - offset
-        {
+        let size = usize_from_u32(
+            read_u32(bytes, at + 4, true)
+                .ok_or_else(|| malformed(format!("load command {index} header is truncated")))?,
+            "Mach-O command size",
+        )?;
+        if size < 8 || !size.is_multiple_of(alignment) || size > command_bytes - offset {
             return Err(malformed(format!(
                 "load command {index} at offset {offset} has invalid cmdsize {size}"
             )));
@@ -611,12 +632,14 @@ fn read_commands(
                         "load command {index} is too short for LC_CODE_SIGNATURE"
                     )));
                 }
-                let data_offset = read_u32(body, 8, true)
-                    .ok_or_else(|| malformed("Mach-O code-signature command is truncated"))?
-                    as u64;
-                let data_size = read_u32(body, 12, true)
-                    .ok_or_else(|| malformed("Mach-O code-signature command is truncated"))?
-                    as u64;
+                let data_offset = u64::from(
+                    read_u32(body, 8, true)
+                        .ok_or_else(|| malformed("Mach-O code-signature command is truncated"))?,
+                );
+                let data_size = u64::from(
+                    read_u32(body, 12, true)
+                        .ok_or_else(|| malformed("Mach-O code-signature command is truncated"))?,
+                );
                 if data_offset.saturating_add(data_size) > slice.size {
                     return Err(malformed(format!(
                         "load command {index} LC_CODE_SIGNATURE data is outside the slice"
@@ -658,7 +681,7 @@ fn read_commands(
         }
         offset += size;
     }
-    if offset != header.command_bytes as usize {
+    if offset != command_bytes {
         return Err(malformed(format!(
             "load commands declare {} commands but sizeofcmds holds {} bytes",
             header.command_count, header.command_bytes
@@ -707,12 +730,14 @@ fn encryption_state(
             body.len()
         )));
     }
-    let crypt_offset = read_u32(body, 8, true)
-        .ok_or_else(|| malformed("Mach-O encryption command is truncated"))?
-        as u64;
-    let crypt_size = read_u32(body, 12, true)
-        .ok_or_else(|| malformed("Mach-O encryption command is truncated"))?
-        as u64;
+    let crypt_offset = u64::from(
+        read_u32(body, 8, true)
+            .ok_or_else(|| malformed("Mach-O encryption command is truncated"))?,
+    );
+    let crypt_size = u64::from(
+        read_u32(body, 12, true)
+            .ok_or_else(|| malformed("Mach-O encryption command is truncated"))?,
+    );
     let crypt_id = read_u32(body, 16, true)
         .ok_or_else(|| malformed("Mach-O encryption command is truncated"))?;
     if crypt_offset.saturating_add(crypt_size) > slice_size {
@@ -794,9 +819,11 @@ fn validate_segment(
             32u32,
         )
     };
-    let sections = read_u32(command, count_offset, true)
-        .ok_or_else(|| malformed("Mach-O segment header is truncated"))?
-        as usize;
+    let sections = usize_from_u32(
+        read_u32(command, count_offset, true)
+            .ok_or_else(|| malformed("Mach-O segment header is truncated"))?,
+        "Mach-O section count",
+    )?;
     let address_limit = 1u128 << section_header_size;
     let unmapped = memory_size == 0 && protection == 0;
     if (!unmapped && file_size > memory_size)
@@ -809,9 +836,10 @@ fn validate_segment(
             "Mach-O section table exceeds its segment command",
         ));
     }
+    let slice_size_u64 = u64::try_from(slice_size)
+        .map_err(|_| malformed("Mach-O slice size exceeds the 64-bit range"))?;
     if file_size != 0
-        && (file_offset > slice_size as u64
-            || file_size > (slice_size as u64).saturating_sub(file_offset))
+        && (file_offset > slice_size_u64 || file_size > slice_size_u64.saturating_sub(file_offset))
     {
         return Err(malformed("Mach-O segment range is outside the file"));
     }
@@ -827,16 +855,17 @@ fn validate_segment(
                     .ok_or_else(|| malformed("Mach-O section header is truncated"))?,
             )
         };
-        let file_offset = read_u32(section, if wide { 48 } else { 40 }, true)
-            .ok_or_else(|| malformed("Mach-O section header is truncated"))?
-            as u64;
+        let section_file_offset = u64::from(
+            read_u32(section, if wide { 48 } else { 40 }, true)
+                .ok_or_else(|| malformed("Mach-O section header is truncated"))?,
+        );
         let flags = read_u32(section, if wide { 64 } else { 56 }, true)
             .ok_or_else(|| malformed("Mach-O section header is truncated"))?;
         let section_type = flags & 0xff;
         if size != 0
             && !matches!(section_type, 0x1 | 0xc | 0x12)
-            && (file_offset > slice_size as u64
-                || size > (slice_size as u64).saturating_sub(file_offset))
+            && (section_file_offset > slice_size_u64
+                || size > slice_size_u64.saturating_sub(section_file_offset))
         {
             return Err(malformed("Mach-O section payload is outside the file"));
         }
@@ -844,10 +873,10 @@ fn validate_segment(
     let name = command
         .get(8..24)
         .ok_or_else(|| malformed("Mach-O segment header is truncated"))?;
-    let end = name
-        .iter()
-        .position(|byte| *byte == 0)
-        .unwrap_or(name.len());
+    let end = match name.iter().position(|byte| *byte == 0) {
+        Some(end) => end,
+        None => name.len(),
+    };
     Ok(Some(name[..end].to_vec()))
 }
 
@@ -904,7 +933,7 @@ fn build_rows(
             BinaryHardeningState::Enabled,
             "A segment is named __RESTRICT.".to_owned(),
             Some(file_range(
-                slice.offset + header.size as u64 + offset as u64 + 8,
+                command_evidence_offset(slice.offset, header.size, offset, 8)?,
                 16,
             )?),
             None,
@@ -925,7 +954,7 @@ fn build_rows(
             BinaryHardeningState::Enabled,
             "LC_CODE_SIGNATURE is present. This is presence, not validity.".to_owned(),
             Some(file_range(
-                slice.offset + header.size as u64 + offset as u64,
+                command_evidence_offset(slice.offset, header.size, offset, 0)?,
                 16,
             )?),
             None,
@@ -1058,10 +1087,10 @@ fn stack_row(
     bytes: &[u8],
     slice: SliceRef,
     wide: bool,
-    symtab: Option<Symtab>,
+    symtab_candidate: Option<Symtab>,
     signal: &CancellationSignal,
 ) -> Result<BinaryHardeningRow, MachOHardeningFailure> {
-    let Some(symtab) = symtab else {
+    let Some(symtab) = symtab_candidate else {
         let reason = "LC_SYMTAB is absent, so stack protector use is unknown.";
         return Ok(row(
             BinaryHardeningProperty::StackProtector,
@@ -1080,8 +1109,10 @@ fn stack_row(
     let width = if wide { 16usize } else { 12usize };
     let symoff = u64::from(symtab.symoff);
     let stroff = u64::from(symtab.stroff);
+    let symbol_width = u64::try_from(width)
+        .map_err(|_| malformed("Mach-O symbol width exceeds the supported range"))?;
     let symbols_bytes = u64::from(symtab.nsyms)
-        .checked_mul(width as u64)
+        .checked_mul(symbol_width)
         .ok_or_else(|| malformed("Mach-O symbol table range overflows"))?;
     if symoff > slice.size
         || stroff > slice.size
@@ -1102,8 +1133,10 @@ fn stack_row(
                 .map_err(|_| malformed("Mach-O symbol table size cannot be represented"))?,
         )
         .ok_or_else(|| malformed("Mach-O symbol table range overflows"))?;
+    let string_table_size = usize::try_from(symtab.strsize)
+        .map_err(|_| malformed("Mach-O string table size cannot be represented"))?;
     let string_end = string_start
-        .checked_add(symtab.strsize as usize)
+        .checked_add(string_table_size)
         .ok_or_else(|| malformed("Mach-O string table range overflows"))?;
     if symbol_end > bytes.len() || string_end > bytes.len() {
         return Err(malformed(
@@ -1114,12 +1147,16 @@ fn stack_row(
     let mut scanned = 0u64;
     let mut unterminated = false;
     let mut found = None;
-    for index in 0..symtab.nsyms as usize {
+    let symbol_count = usize::try_from(symtab.nsyms)
+        .map_err(|_| malformed("Mach-O symbol count cannot be represented"))?;
+    for index in 0..symbol_count {
         ensure_active(signal)?;
         let entry = symbol_start + index * width;
-        let name_offset = read_u32(bytes, entry, true)
-            .ok_or_else(|| malformed("Mach-O symbol table is truncated"))?
-            as usize;
+        let name_offset = usize::try_from(
+            read_u32(bytes, entry, true)
+                .ok_or_else(|| malformed("Mach-O symbol table is truncated"))?,
+        )
+        .map_err(|_| malformed("Mach-O symbol name offset cannot be represented"))?;
         if name_offset == 0 {
             continue;
         }
@@ -1155,7 +1192,9 @@ fn stack_row(
         }
         let remaining = &strings[name_offset..];
         let examined = remaining.len().min(MAX_BINARY_HARDENING_SYMBOL_NAME_BYTES);
-        scanned = scanned.saturating_add(examined as u64);
+        let examined_u64 = u64::try_from(examined)
+            .map_err(|_| malformed("Mach-O symbol-name scan length exceeds the supported range"))?;
+        scanned = scanned.saturating_add(examined_u64);
         if scanned > MAX_BINARY_HARDENING_SYMBOL_SCAN_BYTES {
             return Ok(unknown_stack_budget(
                 "The symbol-name scan exceeds its structural budget, so this import sign is unknown.",
@@ -1175,14 +1214,22 @@ fn stack_row(
                     "Undefined symbol {} is present.",
                     String::from_utf8_lossy(name)
                 ),
-                Some(file_range((string_start + name_offset) as u64, end)?),
+                Some(file_range(
+                    u64::try_from(
+                        string_start
+                            .checked_add(name_offset)
+                            .ok_or_else(|| malformed("Mach-O symbol name offset overflows"))?,
+                    )
+                    .map_err(|_| malformed("Mach-O symbol name offset cannot be represented"))?,
+                    end,
+                )?),
                 None,
                 None,
             ));
         }
     }
-    if let Some(found) = found {
-        return Ok(found);
+    if let Some(found_row) = found {
+        return Ok(found_row);
     }
     if unterminated {
         let reason = format!(
@@ -1235,14 +1282,15 @@ fn failed_image(
         format: BinaryHardeningFormat::MachO,
         status,
         reason: Some(reason),
-        architecture: header
-            .map(|header| BinaryArchitecture::from_macho_cpu_type(header.cpu_type))
-            .unwrap_or_else(|| BinaryArchitecture::from_macho_cpu_type(slice.cpu_type)),
+        architecture: match header.as_ref() {
+            Some(header_info) => BinaryArchitecture::from_macho_cpu_type(header_info.cpu_type),
+            None => BinaryArchitecture::from_macho_cpu_type(slice.cpu_type),
+        },
         bits: None,
         byte_order: header.map(|_| ElfByteOrder::Little),
         machine: (!slice.thin)
             .then_some(slice.cpu_type)
-            .or_else(|| header.map(|header| header.cpu_type)),
+            .or_else(|| header.map(|header_info| header_info.cpu_type)),
         slice: (!slice.thin).then(|| slice_record(slice)),
         rows: Vec::new(),
     }
@@ -1259,12 +1307,32 @@ fn slice_record(slice: SliceRef) -> BinaryHardeningSlice {
     }
 }
 
+fn command_evidence_offset(
+    slice_offset: u64,
+    header_size: usize,
+    command_offset: usize,
+    trailing_bytes: u64,
+) -> Result<u64, MachOHardeningFailure> {
+    let header_size_u64 = u64::try_from(header_size)
+        .map_err(|_| malformed("Mach-O header size exceeds the supported range"))?;
+    let command_offset_u64 = u64::try_from(command_offset)
+        .map_err(|_| malformed("Mach-O command offset exceeds the supported range"))?;
+    slice_offset
+        .checked_add(header_size_u64)
+        .and_then(|base_offset| base_offset.checked_add(command_offset_u64))
+        .and_then(|command_body_offset| command_body_offset.checked_add(trailing_bytes))
+        .ok_or_else(|| malformed("Mach-O evidence offset overflows the supported range"))
+}
+
 fn file_range(offset: u64, bytes: usize) -> Result<ElfFileRange, MachOHardeningFailure> {
-    let offset = u32::try_from(offset)
+    let report_offset = u32::try_from(offset)
         .map_err(|_| malformed("Mach-O evidence offset exceeds the supported range"))?;
-    let bytes = u32::try_from(bytes)
+    let report_length = u32::try_from(bytes)
         .map_err(|_| malformed("Mach-O evidence range exceeds the supported length"))?;
-    Ok(ElfFileRange { offset, bytes })
+    Ok(ElfFileRange {
+        offset: report_offset,
+        bytes: report_length,
+    })
 }
 
 fn thin_magic(bytes: &[u8]) -> Option<(bool, bool)> {
@@ -1283,25 +1351,38 @@ fn big_endian_thin_magic(bytes: &[u8]) -> bool {
 }
 
 fn bytes_at(bytes: &[u8], offset: u64, length: usize) -> Option<&[u8]> {
-    let start = usize::try_from(offset).ok()?;
+    let start = match usize::try_from(offset) {
+        Ok(start) => start,
+        Err(_) => return None,
+    };
     bytes.get(start..start.checked_add(length)?)
 }
 
 fn read_u32(bytes: &[u8], offset: usize, little: bool) -> Option<u32> {
-    let raw: [u8; 4] = bytes.get(offset..offset.checked_add(4)?)?.try_into().ok()?;
+    let raw = bytes.get(offset..offset.checked_add(4)?)?;
+    let [first, second, third, fourth] = raw else {
+        return None;
+    };
     Some(if little {
-        u32::from_le_bytes(raw)
+        u32::from_le_bytes([*first, *second, *third, *fourth])
     } else {
-        u32::from_be_bytes(raw)
+        u32::from_be_bytes([*first, *second, *third, *fourth])
     })
 }
 
 fn read_u64(bytes: &[u8], offset: usize, little: bool) -> Option<u64> {
-    let raw: [u8; 8] = bytes.get(offset..offset.checked_add(8)?)?.try_into().ok()?;
+    let raw = bytes.get(offset..offset.checked_add(8)?)?;
+    let [first, second, third, fourth, fifth, sixth, seventh, eighth] = raw else {
+        return None;
+    };
     Some(if little {
-        u64::from_le_bytes(raw)
+        u64::from_le_bytes([
+            *first, *second, *third, *fourth, *fifth, *sixth, *seventh, *eighth,
+        ])
     } else {
-        u64::from_be_bytes(raw)
+        u64::from_be_bytes([
+            *first, *second, *third, *fourth, *fifth, *sixth, *seventh, *eighth,
+        ])
     })
 }
 
@@ -1311,6 +1392,10 @@ fn ensure_active(signal: &CancellationSignal) -> Result<(), MachOHardeningFailur
     } else {
         Ok(())
     }
+}
+
+fn usize_from_u32(value: u32, label: &str) -> Result<usize, MachOHardeningFailure> {
+    usize::try_from(value).map_err(|_| malformed(format!("{label} exceeds the addressable range")))
 }
 
 fn malformed(message: impl Into<String>) -> MachOHardeningFailure {

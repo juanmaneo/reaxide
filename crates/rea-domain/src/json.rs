@@ -13,6 +13,7 @@
 //! `upstream:src/domain/jsonSerialization.ts`.
 
 use std::cmp::Ordering;
+use std::convert::Infallible;
 use std::io::{self, Write};
 
 use serde_json::{Map, Number, Value};
@@ -26,37 +27,44 @@ pub const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 /// SHA-256 of the canonical JSON text of `value`.
 pub fn canonical_digest(value: &Value) -> Sha256Digest {
     let mut hasher = HashWriter(Sha256::new());
-    // Writing into a hasher cannot fail.
-    let _ = write_canonical(value, &mut hasher);
+    match write_canonical_to(value, &mut hasher) {
+        Ok(()) => {}
+        Err(never) => match never {},
+    }
     Sha256Digest::finish(hasher.0)
 }
 
 /// Write the canonical JSON text of `value`.
 pub fn write_canonical<W: Write>(value: &Value, out: &mut W) -> io::Result<()> {
+    let mut sink = IoTextSink(out);
+    write_canonical_to(value, &mut sink)
+}
+
+fn write_canonical_to<W: TextSink>(value: &Value, out: &mut W) -> Result<(), W::Error> {
     match value {
         Value::Array(items) => {
-            out.write_all(b"[")?;
+            out.write_text("[")?;
             for (index, item) in items.iter().enumerate() {
                 if index > 0 {
-                    out.write_all(b",")?;
+                    out.write_text(",")?;
                 }
-                write_canonical(item, out)?;
+                write_canonical_to(item, out)?;
             }
-            out.write_all(b"]")
+            out.write_text("]")
         }
         Value::Object(members) => {
             let mut sorted: Vec<(&String, &Value)> = members.iter().collect();
             sorted.sort_by(|(left, _), (right, _)| compare_utf16(left, right));
-            out.write_all(b"{")?;
+            out.write_text("{")?;
             for (index, (key, item)) in sorted.into_iter().enumerate() {
                 if index > 0 {
-                    out.write_all(b",")?;
+                    out.write_text(",")?;
                 }
                 write_string(key, out)?;
-                out.write_all(b":")?;
-                write_canonical(item, out)?;
+                out.write_text(":")?;
+                write_canonical_to(item, out)?;
             }
-            out.write_all(b"}")
+            out.write_text("}")
         }
         scalar => write_scalar(scalar, out),
     }
@@ -78,108 +86,132 @@ pub enum JsonLayout {
 
 /// Write `value` in member insertion order with JavaScript number text.
 pub fn write_json<W: Write>(value: &Value, layout: JsonLayout, out: &mut W) -> io::Result<()> {
-    write_json_at(value, layout, 0, out)
+    let mut sink = IoTextSink(out);
+    write_json_at(value, layout, 0, &mut sink)
 }
 
 /// Render `value` to a string; see [`write_json`].
 pub fn to_json_string(value: &Value, layout: JsonLayout) -> String {
-    let mut buffer = Vec::new();
-    // Writing into a Vec cannot fail, and every fragment written is UTF-8.
-    let _ = write_json(value, layout, &mut buffer);
-    String::from_utf8_lossy(&buffer).into_owned()
+    let mut buffer = String::new();
+    match write_json_at(value, layout, 0, &mut buffer) {
+        Ok(()) => buffer,
+        Err(never) => match never {},
+    }
 }
 
-fn write_json_at<W: Write>(
+fn write_json_at<W: TextSink>(
     value: &Value,
     layout: JsonLayout,
     depth: usize,
     out: &mut W,
-) -> io::Result<()> {
+) -> Result<(), W::Error> {
     match value {
-        Value::Array(items) if items.is_empty() => out.write_all(b"[]"),
-        Value::Object(members) if members.is_empty() => out.write_all(b"{}"),
+        Value::Array(items) if items.is_empty() => out.write_text("[]"),
+        Value::Object(members) if members.is_empty() => out.write_text("{}"),
         Value::Array(items) => {
-            out.write_all(b"[")?;
+            out.write_text("[")?;
             for (index, item) in items.iter().enumerate() {
                 separator(index, layout, depth + 1, out)?;
                 write_json_at(item, layout, depth + 1, out)?;
             }
             close(layout, depth, out)?;
-            out.write_all(b"]")
+            out.write_text("]")
         }
         Value::Object(members) => write_object(members, layout, depth, out),
         scalar => write_scalar(scalar, out),
     }
 }
 
-fn write_object<W: Write>(
+fn write_object<W: TextSink>(
     members: &Map<String, Value>,
     layout: JsonLayout,
     depth: usize,
     out: &mut W,
-) -> io::Result<()> {
-    out.write_all(b"{")?;
+) -> Result<(), W::Error> {
+    out.write_text("{")?;
     for (index, (key, item)) in members.iter().enumerate() {
         separator(index, layout, depth + 1, out)?;
         write_string(key, out)?;
-        out.write_all(match layout {
-            JsonLayout::Compact => b":",
-            JsonLayout::Pretty => b": ",
+        out.write_text(match layout {
+            JsonLayout::Compact => ":",
+            JsonLayout::Pretty => ": ",
         })?;
         write_json_at(item, layout, depth + 1, out)?;
     }
     close(layout, depth, out)?;
-    out.write_all(b"}")
+    out.write_text("}")
 }
 
-fn separator<W: Write>(
+fn separator<W: TextSink>(
     index: usize,
     layout: JsonLayout,
     depth: usize,
     out: &mut W,
-) -> io::Result<()> {
+) -> Result<(), W::Error> {
     if index > 0 {
-        out.write_all(b",")?;
+        out.write_text(",")?;
     }
     if layout == JsonLayout::Pretty {
-        out.write_all(b"\n")?;
+        out.write_text("\n")?;
         indent(depth, out)?;
     }
     Ok(())
 }
 
-fn close<W: Write>(layout: JsonLayout, depth: usize, out: &mut W) -> io::Result<()> {
+fn close<W: TextSink>(layout: JsonLayout, depth: usize, out: &mut W) -> Result<(), W::Error> {
     if layout == JsonLayout::Pretty {
-        out.write_all(b"\n")?;
+        out.write_text("\n")?;
         indent(depth, out)?;
     }
     Ok(())
 }
 
-fn indent<W: Write>(depth: usize, out: &mut W) -> io::Result<()> {
+fn indent<W: TextSink>(depth: usize, out: &mut W) -> Result<(), W::Error> {
     for _ in 0..depth {
-        out.write_all(b"  ")?;
+        out.write_text("  ")?;
     }
     Ok(())
 }
 
-fn write_scalar<W: Write>(value: &Value, out: &mut W) -> io::Result<()> {
+fn write_scalar<W: TextSink>(value: &Value, out: &mut W) -> Result<(), W::Error> {
     match value {
-        Value::Null => out.write_all(b"null"),
-        Value::Bool(true) => out.write_all(b"true"),
-        Value::Bool(false) => out.write_all(b"false"),
-        Value::Number(number) => out.write_all(js_number_text(number).as_bytes()),
+        Value::Null => out.write_text("null"),
+        Value::Bool(true) => out.write_text("true"),
+        Value::Bool(false) => out.write_text("false"),
+        Value::Number(number) => {
+            let number_text = js_number_text(number);
+            out.write_text(&number_text)
+        }
         Value::String(text) => write_string(text, out),
-        Value::Array(_) | Value::Object(_) => write_canonical(value, out),
+        Value::Array(_) | Value::Object(_) => write_canonical_to(value, out),
     }
 }
 
-/// `JSON.stringify` string escaping. serde_json applies the same rules: it
-/// escapes `"`, `\`, and C0 controls (short forms for `\b\f\n\r\t`, lowercase
-/// `\u00xx` otherwise) and leaves all other code points, including U+2028 and
-/// U+2029, unescaped. Rust strings cannot hold lone surrogates.
-fn write_string<W: Write>(text: &str, out: &mut W) -> io::Result<()> {
-    serde_json::to_writer(out, text).map_err(io::Error::other)
+/// `JSON.stringify` string escaping. C0 controls use the short forms for
+/// `\\b\\f\\n\\r\\t` and lowercase `\\u00xx` otherwise; other code points,
+/// including U+2028 and U+2029, remain unescaped.
+fn write_string<W: TextSink>(text: &str, out: &mut W) -> Result<(), W::Error> {
+    out.write_text("\"")?;
+    for character in text.chars() {
+        match character {
+            '\"' => out.write_text("\\\"")?,
+            '\\' => out.write_text("\\\\")?,
+            '\u{0008}' => out.write_text("\\b")?,
+            '\t' => out.write_text("\\t")?,
+            '\n' => out.write_text("\\n")?,
+            '\u{000c}' => out.write_text("\\f")?,
+            '\r' => out.write_text("\\r")?,
+            control if control <= '\u{001f}' => {
+                let escaped = format!("\\u{:04x}", u32::from(control));
+                out.write_text(&escaped)?;
+            }
+            other_character => {
+                let mut encoded = [0; 4];
+                out.write_text(other_character.encode_utf8(&mut encoded))?;
+            }
+        }
+    }
+    out.write_text("\"")
 }
 
 /// ECMAScript `Number::toString` text for a JSON number.
@@ -196,8 +228,11 @@ pub fn js_number_text(number: &Number) -> String {
     {
         return value.to_string();
     }
-    // serde_json numbers are always finite.
-    js_float_text(number.as_f64().unwrap_or(0.0))
+    match number.as_f64() {
+        Some(value) => js_float_text(value),
+        // JavaScript serializes non-finite numbers as `null`.
+        None => "null".to_owned(),
+    }
 }
 
 /// ECMAScript `Number::toString(x)` for a finite double (ECMA-262 §6.1.6.1.20).
@@ -209,17 +244,35 @@ pub fn js_float_text(value: f64) -> String {
         // Non-finite numbers are not JSON; JSON.stringify emits null.
         return "null".to_owned();
     }
-    let (digits, exponent) = shortest_digits(value.abs());
     let sign = if value < 0.0 { "-" } else { "" };
-    let k = digits.len() as i32;
-    let n = exponent;
-    let body = if k <= n && n <= 21 {
-        format!("{digits}{}", "0".repeat((n - k) as usize))
-    } else if 0 < n && n <= 21 {
-        let (whole, fraction) = digits.split_at(n as usize);
-        format!("{whole}.{fraction}")
+    let (digits, n) = match shortest_digits(value.abs()) {
+        Ok(parts) => parts,
+        // Ryu's text is already a valid shortest number if its exponent format
+        // ever changes; preserve it instead of substituting a default exponent.
+        Err((ryu_text, _parse_error)) => return format!("{sign}{ryu_text}"),
+    };
+    let body = if n > 0 && n <= 21 {
+        let mut point = 0_usize;
+        for _ in 0..n {
+            point += 1;
+        }
+        if digits.len() <= point {
+            let mut integer = digits.clone();
+            for _ in digits.len()..point {
+                integer.push('0');
+            }
+            integer
+        } else {
+            let (whole, fraction) = digits.split_at(point);
+            format!("{whole}.{fraction}")
+        }
     } else if -6 < n && n <= 0 {
-        format!("0.{}{digits}", "0".repeat((-n) as usize))
+        let mut decimal = String::from("0.");
+        for _ in 0..n.unsigned_abs() {
+            decimal.push('0');
+        }
+        decimal.push_str(&digits);
+        decimal
     } else {
         let e = n - 1;
         let exponent_sign = if e < 0 { '-' } else { '+' };
@@ -235,33 +288,70 @@ pub fn js_float_text(value: f64) -> String {
 
 /// Shortest round-trip decimal digits `s` and exponent `n` with
 /// `value = 0.s × 10^n` (no leading or trailing zeros in `s`).
-fn shortest_digits(value: f64) -> (String, i32) {
+fn shortest_digits(value: f64) -> Result<(String, i32), (String, std::num::ParseIntError)> {
     let mut buffer = ryu::Buffer::new();
-    let text = buffer.format_finite(value);
+    let text = buffer.format_finite(value).to_owned();
     let (mantissa, exponent) = match text.split_once(['e', 'E']) {
-        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i32>().unwrap_or(0)),
-        None => (text, 0),
+        Some((mantissa, exponent_text)) => {
+            let exponent = match exponent_text.parse::<i32>() {
+                Ok(exponent) => exponent,
+                Err(parse_error) => return Err((text, parse_error)),
+            };
+            (mantissa, exponent)
+        }
+        None => (text.as_str(), 0),
     };
-    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let (whole, fraction) = match mantissa.split_once('.') {
+        Some(parts) => parts,
+        None => (mantissa, ""),
+    };
     let mut digits: String = whole.chars().chain(fraction.chars()).collect();
-    let mut point = whole.len() as i32 + exponent;
+    let mut point = exponent;
+    for _ in whole.bytes() {
+        point += 1;
+    }
     let leading = digits.len() - digits.trim_start_matches('0').len();
     digits.drain(..leading);
-    point -= leading as i32;
+    for _ in 0..leading {
+        point -= 1;
+    }
     let trimmed = digits.trim_end_matches('0').len();
     digits.truncate(trimmed);
-    (digits, point)
+    Ok((digits, point))
+}
+
+trait TextSink {
+    type Error;
+
+    fn write_text(&mut self, text: &str) -> Result<(), Self::Error>;
+}
+
+struct IoTextSink<'a, W>(&'a mut W);
+
+impl<W: Write> TextSink for IoTextSink<'_, W> {
+    type Error = io::Error;
+
+    fn write_text(&mut self, text: &str) -> Result<(), Self::Error> {
+        self.0.write_all(text.as_bytes())
+    }
+}
+
+impl TextSink for String {
+    type Error = Infallible;
+
+    fn write_text(&mut self, text: &str) -> Result<(), Self::Error> {
+        self.push_str(text);
+        Ok(())
+    }
 }
 
 struct HashWriter(Sha256);
 
-impl Write for HashWriter {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.update(bytes);
-        Ok(bytes.len())
-    }
+impl TextSink for HashWriter {
+    type Error = Infallible;
 
-    fn flush(&mut self) -> io::Result<()> {
+    fn write_text(&mut self, text: &str) -> Result<(), Self::Error> {
+        self.0.update(text.as_bytes());
         Ok(())
     }
 }

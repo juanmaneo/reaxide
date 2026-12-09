@@ -121,6 +121,18 @@ fn valid_report(report: &AppleIps, input: &InspectAppleIpsInput) -> bool {
         .iter()
         .map(|thread| thread.registers.len())
         .sum::<usize>();
+    let Ok(thread_count) = usize::try_from(coverage.threads) else {
+        return false;
+    };
+    let Ok(image_count) = usize::try_from(coverage.images) else {
+        return false;
+    };
+    let Ok(frame_count) = usize::try_from(coverage.frames) else {
+        return false;
+    };
+    let Ok(register_count) = usize::try_from(coverage.registers) else {
+        return false;
+    };
     let classification_matches = match &report.classification {
         AppleIpsClassification::Classified { matches } => !matches.is_empty(),
         AppleIpsClassification::Unclassified { matches } => matches.is_empty(),
@@ -134,23 +146,25 @@ fn valid_report(report: &AppleIps, input: &InspectAppleIpsInput) -> bool {
             .type_mismatches
             .iter()
             .any(|mismatch| mismatch.path == "body.faultingThread");
-        (report
-            .threads
-            .get(index as usize)
-            .is_some_and(|thread| thread.index == index)
-            && !thread_mismatch)
-            || faulting_thread_mismatch
+        let thread_index_matches = match usize::try_from(index) {
+            Ok(thread_index) => report
+                .threads
+                .get(thread_index)
+                .is_some_and(|thread| thread.index == index),
+            Err(_) => false,
+        };
+        (thread_index_matches && !thread_mismatch) || faulting_thread_mismatch
     });
     report.metadata.bug_type == "309"
         && u64::from(report.artifact.bytes) <= input.max_file_bytes
-        && coverage.threads as usize == report.threads.len()
-        && coverage.images as usize == report.images.len()
-        && coverage.frames as usize == frames
-        && coverage.registers as usize == registers
-        && coverage.threads as u64 <= input.max_threads
-        && coverage.frames as u64 <= input.max_frames
-        && coverage.images as u64 <= input.max_images
-        && coverage.registers as u64 <= input.max_registers
+        && thread_count == report.threads.len()
+        && image_count == report.images.len()
+        && frame_count == frames
+        && register_count == registers
+        && u64::from(coverage.threads) <= input.max_threads
+        && u64::from(coverage.frames) <= input.max_frames
+        && u64::from(coverage.images) <= input.max_images
+        && u64::from(coverage.registers) <= input.max_registers
         && coverage.status
             == if coverage.type_mismatches.is_empty() {
                 "complete"
@@ -164,15 +178,13 @@ fn valid_report(report: &AppleIps, input: &InspectAppleIpsInput) -> bool {
 
 fn integer_text_bytes(report: &AppleIps) -> u64 {
     fn bytes(value: Option<&RecordedInteger>) -> u64 {
-        value.map_or(0, |value| {
-            u64::try_from(
-                value
+        value.map_or(0, |integer| {
+            saturating_text_bytes(
+                integer
                     .decimal
                     .len()
-                    .saturating_add(value.hex.as_ref().map_or(0, String::len)),
+                    .saturating_add(integer.hex.as_ref().map_or(0, String::len)),
             )
-            .unwrap_or(u64::MAX)
-            .saturating_mul(2)
         })
     }
     let mut total = bytes(report.metadata.platform.as_ref())
@@ -202,11 +214,17 @@ fn integer_text_bytes(report: &AppleIps) -> u64 {
         }
     }
     for mismatch in &report.coverage.type_mismatches {
-        total = total.saturating_add(
-            u64::try_from(mismatch.recorded_integer.as_ref().map_or(0, String::len))
-                .unwrap_or(u64::MAX)
-                .saturating_mul(2),
-        );
+        total = total.saturating_add(saturating_text_bytes(
+            mismatch.recorded_integer.as_ref().map_or(0, String::len),
+        ));
     }
     total
+}
+
+fn saturating_text_bytes(length: usize) -> u64 {
+    // An unrepresentable text length must exceed the caller's byte budget, not wrap.
+    match u64::try_from(length) {
+        Ok(bytes) => bytes.saturating_mul(2),
+        Err(_) => u64::MAX,
+    }
 }

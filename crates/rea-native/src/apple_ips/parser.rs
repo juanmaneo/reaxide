@@ -234,7 +234,6 @@ impl<'a> JsonParser<'a> {
     fn string(&mut self) -> Result<String, String> {
         let start = self.pos;
         self.pos += 1;
-        let mut escaped = false;
         while let Some(byte) = self.text.as_bytes().get(self.pos).copied() {
             match byte {
                 b'"' => {
@@ -251,14 +250,12 @@ impl<'a> JsonParser<'a> {
                     return Ok(value);
                 }
                 b'\\' => {
-                    escaped = true;
                     self.pos += 2;
                 }
                 0..=31 => return Err("Unescaped control character in JSON string".into()),
                 _ => self.pos += 1,
             }
         }
-        let _ = escaped;
         Err("Unterminated JSON string".into())
     }
     fn number(&mut self) -> Result<Json, String> {
@@ -347,7 +344,16 @@ impl Reader {
             0
         };
         let cost =
-            u64::try_from(chars.saturating_add(hex_chars).saturating_mul(2)).unwrap_or(u64::MAX);
+            u64::try_from(chars.saturating_add(hex_chars).saturating_mul(2)).map_err(|_| {
+                AppleIpsFailure::Limit {
+                    boundary: "integer_text",
+                    maximum: self.limit,
+                    message: format!(
+                        "IPS integer text reservation exceeds the {}-byte UTF-16 allowance",
+                        self.limit
+                    ),
+                }
+            })?;
         if cost > self.limit.saturating_sub(self.used) {
             return Err(AppleIpsFailure::Limit {
                 boundary: "integer_text",
@@ -485,20 +491,22 @@ impl Reader {
 }
 
 fn decimal_to_hex(decimal: &str) -> String {
+    const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
     let digits = decimal.trim_start_matches('-');
     if digits.is_empty() {
         return "0".into();
     }
-    let mut work: Vec<u8> = digits.bytes().map(|b| b - b'0').collect();
+    let mut work: Vec<u16> = digits.bytes().map(|byte| u16::from(byte - b'0')).collect();
     let mut out = Vec::new();
     while work.iter().any(|digit| *digit != 0) {
         let mut carry = 0_u16;
         for digit in &mut work {
-            let n = carry * 10 + u16::from(*digit);
-            *digit = (n / 16) as u8;
-            carry = n % 16;
+            let value = carry * 10 + *digit;
+            *digit = value / 16;
+            carry = value % 16;
         }
-        out.push(char::from_digit(u32::from(carry), 16).unwrap_or('0'));
+        out.push(char::from(HEX_DIGITS[usize::from(carry)]));
     }
     if out.is_empty() {
         out.push('0');
@@ -508,6 +516,8 @@ fn decimal_to_hex(decimal: &str) -> String {
 fn decimal_add(left: &str, right: &str) -> String {
     let a = left.as_bytes();
     let b = right.as_bytes();
+    const DECIMAL_DIGITS: &[u8; 10] = b"0123456789";
+
     let mut i = a.len();
     let mut j = b.len();
     let mut carry = 0_u16;
@@ -526,7 +536,7 @@ fn decimal_add(left: &str, right: &str) -> String {
             0
         };
         let sum = av + bv + carry;
-        out.push(char::from(b'0' + (sum % 10) as u8));
+        out.push(char::from(DECIMAL_DIGITS[usize::from(sum % 10)]));
         carry = sum / 10;
     }
     out.iter().rev().collect()
@@ -593,7 +603,9 @@ pub fn parse_apple_ips(
             AppleIpsFailure::Malformed("IPS metadata bug_type is missing or not a string".into())
         })?;
     if bug_type != "309" {
-        let recorded = serde_json::to_string(bug_type).unwrap_or_else(|_| "\"\"".into());
+        let recorded = serde_json::to_string(bug_type).map_err(|_| {
+            AppleIpsFailure::Malformed("IPS bug_type could not be serialized".into())
+        })?;
         return Err(AppleIpsFailure::Unsupported(format!(
             "IPS bug_type {recorded} is not a crash report (309); this operation does not decode other DiagnosticReports types"
         )));
@@ -641,9 +653,10 @@ pub fn parse_apple_ips(
         ));
     };
     let mut counts = BTreeMap::new();
-    let image_rows = reader
-        .array(body_json.get("usedImages"), "body.usedImages", true)
-        .unwrap_or_default();
+    let image_rows = match reader.array(body_json.get("usedImages"), "body.usedImages", true) {
+        Some(rows) => rows,
+        None => &[],
+    };
     limit_count(&mut counts, "images", image_rows.len(), input.max_images)?;
     let mut images = Vec::new();
     for (index, row) in image_rows.iter().enumerate() {
@@ -665,7 +678,7 @@ pub fn parse_apple_ips(
             });
         }
         images.push(AppleIpsImage {
-            index: index as u32,
+            index: report_index(index, "images")?,
             source_meaning: source_meaning(source.as_deref()),
             source,
             arch: arch.clone(),
@@ -680,22 +693,29 @@ pub fn parse_apple_ips(
             path: reader.text(row.get("path"), &format!("{path}.path")),
         });
     }
-    let thread_rows = reader
-        .array(body_json.get("threads"), "body.threads", true)
-        .unwrap_or_default();
+    let thread_rows = match reader.array(body_json.get("threads"), "body.threads", true) {
+        Some(rows) => rows,
+        None => &[],
+    };
     limit_count(&mut counts, "threads", thread_rows.len(), input.max_threads)?;
     let faulting_thread = reader.index(body_json.get("faultingThread"), "body.faultingThread")?;
-    let faulting_resolves = faulting_thread.is_some_and(|i| {
-        thread_rows
-            .get(i as usize)
-            .is_some_and(|row| matches!(row, Json::Object(_)))
-    });
+    let faulting_resolves =
+        faulting_thread.is_some_and(|thread_index| match host_index(thread_index) {
+            Ok(row_index) => thread_rows
+                .get(row_index)
+                .is_some_and(|row| matches!(row, Json::Object(_))),
+            Err(_) => false,
+        });
     if let Some(i) = faulting_thread.filter(|_| !faulting_resolves) {
         reader.reserve(i.to_string().len(), false)?;
+        let out_of_range = match host_index(i) {
+            Ok(row_index) => row_index >= thread_rows.len(),
+            Err(_) => true,
+        };
         reader.mismatches.push(AppleIpsTypeMismatch {
             path: "body.faultingThread".into(),
             expected: "index of a recorded object row".into(),
-            observed: if i as usize >= thread_rows.len() {
+            observed: if out_of_range {
                 "integer reference out of range"
             } else {
                 "integer references a non-object row"
@@ -712,28 +732,41 @@ pub fn parse_apple_ips(
     };
     let mut threads = Vec::new();
     for (ti, row) in thread_rows.iter().enumerate() {
+        let thread_index = report_index(ti, "threads")?;
         let path = format!("body.threads[{ti}]");
         if !matches!(row, Json::Object(_)) {
             reader.mismatch(&path, "object", row.kind());
         }
-        let frame_rows = reader
-            .array(row.get("frames"), &format!("{path}.frames"), false)
-            .unwrap_or_default();
-        let frame_start = counts.get("frames").copied().unwrap_or(0);
-        limit_count(
-            &mut counts,
-            "frames",
-            frame_start + frame_rows.len(),
-            input.max_frames,
-        )?;
+        let frame_rows = match reader.array(row.get("frames"), &format!("{path}.frames"), false) {
+            Some(rows) => rows,
+            None => &[],
+        };
+        let frame_start = match counts.get("frames") {
+            Some(count) => *count,
+            None => 0,
+        };
+        let frame_total = frame_start.checked_add(frame_rows.len()).ok_or_else(|| {
+            count_limit_failure(
+                "frames",
+                input.max_frames,
+                "frame count overflows the host range",
+            )
+        })?;
+        limit_count(&mut counts, "frames", frame_total, input.max_frames)?;
         let mut frames = Vec::new();
         for (fi, frame) in frame_rows.iter().enumerate() {
+            let frame_index = report_index(fi, "frames")?;
             let fp = format!("{path}.frames[{fi}]");
             if !matches!(frame, Json::Object(_)) {
                 reader.mismatch(&fp, "object", frame.kind());
             }
             let image_index = reader.index(frame.get("imageIndex"), &format!("{fp}.imageIndex"))?;
-            if let Some(ii) = image_index.filter(|ii| images.get(*ii as usize).is_none()) {
+            if let Some(ii) =
+                image_index.filter(|image_reference| match host_index(*image_reference) {
+                    Ok(image_row_index) => images.get(image_row_index).is_none(),
+                    Err(_) => true,
+                })
+            {
                 reader.reserve(ii.to_string().len(), false)?;
                 reader.mismatches.push(AppleIpsTypeMismatch {
                     path: format!("{fp}.imageIndex"),
@@ -745,9 +778,15 @@ pub fn parse_apple_ips(
             }
             let image_offset =
                 reader.integer(frame.get("imageOffset"), &format!("{fp}.imageOffset"))?;
-            let base = image_index
-                .and_then(|ii| images.get(ii as usize))
-                .and_then(|image| image.base.as_ref());
+            let base = match image_index {
+                Some(image_reference) => match host_index(image_reference) {
+                    Ok(image_row_index) => images
+                        .get(image_row_index)
+                        .and_then(|image| image.base.as_ref()),
+                    Err(_) => None,
+                },
+                None => None,
+            };
             let runtime_address = match (base, image_offset.as_ref()) {
                 (Some(a), Some(b)) => Some(reader.recorded(decimal_add(&a.decimal, &b.decimal))?),
                 _ => None,
@@ -756,14 +795,14 @@ pub fn parse_apple_ips(
                 AppleIpsFrameRole::ReturnAddress
             } else if resolved.is_none() {
                 AppleIpsFrameRole::Unknown
-            } else if resolved == Some(ti as u32) {
+            } else if resolved == Some(thread_index) {
                 AppleIpsFrameRole::FaultingInstruction
             } else {
                 AppleIpsFrameRole::CurrentInstruction
             };
             frames.push(AppleIpsFrame {
-                thread_index: ti as u32,
-                frame_index: fi as u32,
+                thread_index,
+                frame_index,
                 image_index,
                 image_offset,
                 runtime_address,
@@ -775,12 +814,14 @@ pub fn parse_apple_ips(
             });
         }
         let state_path = format!("{path}.threadState");
-        let state = reader.object(row.get("threadState"), &state_path);
+        let thread_state = reader.object(row.get("threadState"), &state_path);
         let mut registers = Vec::new();
-        if let Some(state) = state {
-            if let Some(xs) = reader.array(state.get("x"), &format!("{state_path}.x"), false) {
+        if let Some(state_object) = thread_state {
+            if let Some(xs) = reader.array(state_object.get("x"), &format!("{state_path}.x"), false)
+            {
                 for (i, v) in xs.iter().enumerate() {
-                    let next_register_count = counts.get("registers").copied().unwrap_or(0) + 1;
+                    let next_register_count =
+                        next_count(&counts, "registers", input.max_registers)?;
                     limit_count(
                         &mut counts,
                         "registers",
@@ -796,7 +837,7 @@ pub fn parse_apple_ips(
                     )?;
                 }
             }
-            for (key, value) in state.members() {
+            for (key, value) in state_object.members() {
                 if key == "x" || key == "flavor" {
                     continue;
                 }
@@ -806,7 +847,7 @@ pub fn parse_apple_ips(
                     {
                         for (name, nested) in rosetta.members() {
                             let next_register_count =
-                                counts.get("registers").copied().unwrap_or(0) + 1;
+                                next_count(&counts, "registers", input.max_registers)?;
                             limit_count(
                                 &mut counts,
                                 "registers",
@@ -824,7 +865,7 @@ pub fn parse_apple_ips(
                     }
                     continue;
                 }
-                let next_register_count = counts.get("registers").copied().unwrap_or(0) + 1;
+                let next_register_count = next_count(&counts, "registers", input.max_registers)?;
                 limit_count(
                     &mut counts,
                     "registers",
@@ -841,14 +882,15 @@ pub fn parse_apple_ips(
             }
         }
         threads.push(AppleIpsThread {
-            index: ti as u32,
+            index: thread_index,
             id: reader.integer(row.get("id"), &format!("{path}.id"))?,
             triggered: reader.boolean(row.get("triggered"), &format!("{path}.triggered")),
             name: reader.text(row.get("name"), &format!("{path}.name")),
             queue: reader.text(row.get("queue"), &format!("{path}.queue")),
             frames,
-            state_flavor: state
-                .and_then(|s| reader.text(s.get("flavor"), &format!("{state_path}.flavor"))),
+            state_flavor: thread_state.and_then(|state_object| {
+                reader.text(state_object.get("flavor"), &format!("{state_path}.flavor"))
+            }),
             registers,
         });
     }
@@ -871,8 +913,14 @@ pub fn parse_apple_ips(
     } else {
         "partial"
     };
-    let frame_count = threads.iter().map(|t| t.frames.len() as u32).sum();
-    let register_count = threads.iter().map(|t| t.registers.len() as u32).sum();
+    let frame_count = match counts.get("frames").copied() {
+        Some(count) => report_count(count, "frames")?,
+        None => 0,
+    };
+    let register_count = match counts.get("registers").copied() {
+        Some(count) => report_count(count, "registers")?,
+        None => 0,
+    };
     let reason = (!reader.mismatches.is_empty()).then(|| format!("{} recorded value(s) did not satisfy the documented type, format or reference and were not interpreted; see type_mismatches", reader.mismatches.len()));
     let unlisted_body_keys = reader.unlisted(
         &body_json,
@@ -895,9 +943,9 @@ pub fn parse_apple_ips(
     let coverage = AppleIpsCoverage {
         status: status.into(),
         reason,
-        threads: threads.len() as u32,
+        threads: report_count(threads.len(), "threads")?,
         frames: frame_count,
-        images: images.len() as u32,
+        images: report_count(images.len(), "images")?,
         registers: register_count,
         type_mismatches: reader.mismatches,
     };
@@ -923,8 +971,8 @@ fn limit_count(
     count: usize,
     maximum: u64,
 ) -> Result<(), AppleIpsFailure> {
-    counts.insert(key, count);
-    if count as u64 > maximum {
+    let report_count = report_count(count, key)?;
+    if u64::from(report_count) > maximum {
         return Err(AppleIpsFailure::Limit {
             boundary: key,
             maximum,
@@ -938,7 +986,53 @@ fn limit_count(
             ),
         });
     }
+    counts.insert(key, count);
     Ok(())
+}
+
+fn report_count(count: usize, boundary: &'static str) -> Result<u32, AppleIpsFailure> {
+    u32::try_from(count).map_err(|_| {
+        count_limit_failure(
+            boundary,
+            u64::from(u32::MAX),
+            "count exceeds the 32-bit report range",
+        )
+    })
+}
+
+fn report_index(index: usize, boundary: &'static str) -> Result<u32, AppleIpsFailure> {
+    u32::try_from(index).map_err(|_| {
+        count_limit_failure(
+            boundary,
+            u64::from(u32::MAX),
+            "index exceeds the 32-bit report range",
+        )
+    })
+}
+
+fn host_index(index: u32) -> Result<usize, std::num::TryFromIntError> {
+    usize::try_from(index)
+}
+
+fn next_count(
+    counts: &BTreeMap<&'static str, usize>,
+    boundary: &'static str,
+    maximum: u64,
+) -> Result<usize, AppleIpsFailure> {
+    match counts.get(boundary) {
+        Some(count) => count.checked_add(1).ok_or_else(|| {
+            count_limit_failure(boundary, maximum, "count overflows the host range")
+        }),
+        None => Ok(1),
+    }
+}
+
+fn count_limit_failure(boundary: &'static str, maximum: u64, detail: &str) -> AppleIpsFailure {
+    AppleIpsFailure::Limit {
+        boundary,
+        maximum,
+        message: format!("Crash report {boundary} {detail}"),
+    }
 }
 fn register_value(
     reader: &mut Reader,
@@ -1051,14 +1145,14 @@ fn parse_os_version(
     match value {
         None | Some(Json::Null) => Ok(None),
         Some(Json::String(text)) => Ok(Some(AppleIpsOsVersion::Text { text: text.clone() })),
-        Some(value @ Json::Object(_)) => {
+        Some(object @ Json::Object(_)) => {
             let unlisted_keys =
-                reader.unlisted(value, &["train", "build", "releaseType", "isEmbedded"])?;
+                reader.unlisted(object, &["train", "build", "releaseType", "isEmbedded"])?;
             Ok(Some(AppleIpsOsVersion::Structured {
-                train: reader.text(value.get("train"), "body.osVersion.train"),
-                build: reader.text(value.get("build"), "body.osVersion.build"),
-                release_type: reader.text(value.get("releaseType"), "body.osVersion.releaseType"),
-                is_embedded: reader.boolean(value.get("isEmbedded"), "body.osVersion.isEmbedded"),
+                train: reader.text(object.get("train"), "body.osVersion.train"),
+                build: reader.text(object.get("build"), "body.osVersion.build"),
+                release_type: reader.text(object.get("releaseType"), "body.osVersion.releaseType"),
+                is_embedded: reader.boolean(object.get("isEmbedded"), "body.osVersion.isEmbedded"),
                 unlisted_keys,
             }))
         }
@@ -1068,8 +1162,8 @@ fn parse_os_version(
         }
     }
 }
-fn canonical_uuid(raw: Option<&str>) -> (Option<String>, bool) {
-    let Some(raw) = raw else {
+fn canonical_uuid(raw_uuid: Option<&str>) -> (Option<String>, bool) {
+    let Some(raw) = raw_uuid else {
         return (None, false);
     };
     let hex: String = raw.chars().filter(|c| *c != '-').collect();

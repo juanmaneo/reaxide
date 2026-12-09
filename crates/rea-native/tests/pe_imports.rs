@@ -486,3 +486,37 @@ fn iat_rva_overflow_retains_only_valid_rows() {
     assert_eq!(report.coverage.status, PeImportCoverageStatus::Partial);
     assert!(report.imphash.md5.is_none());
 }
+
+#[test]
+fn an_unmapped_iat_tail_stops_replay_after_retaining_named_imports() {
+    let mut bytes = fixture(64, false, true);
+    let iat_rva = 0x17f0;
+    put_u32(&mut bytes, file_offset(0x1000) + 16, iat_rva);
+    put_thunk(&mut bytes, iat_rva, 64, 0x1080);
+    put_thunk(&mut bytes, iat_rva + 8, 64, 0x10a0);
+
+    let report = parse(&bytes, &InspectPeImportsInput::new(FILE_NAME))
+        .expect("an unmapped IAT tail should stop replay without rejecting valid imports");
+
+    assert_eq!(report.imports[0].functions.len(), 2);
+    assert_eq!(report.coverage.status, PeImportCoverageStatus::Complete);
+}
+
+#[test]
+fn conflicting_iat_mappings_are_rejected_as_malformed() {
+    let mut bytes = fixture(64, false, true);
+    let section = 152 + 240;
+    put_u16(&mut bytes, 134, 2);
+    let second = section + 40;
+    bytes[second..second + 8].copy_from_slice(b".overlap");
+    put_u32(&mut bytes, second + 8, 16);
+    put_u32(&mut bytes, second + 12, 0x17f0);
+    put_u32(&mut bytes, second + 16, 16);
+    put_u32(&mut bytes, second + 20, 0x800);
+    put_u32(&mut bytes, file_offset(0x1000) + 16, 0x17f0);
+
+    let error = parse(&bytes, &InspectPeImportsInput::new(FILE_NAME))
+        .expect_err("conflicting IAT mappings must fail closed");
+
+    assert!(matches!(error, PeImportsFailure::Malformed(_)));
+}

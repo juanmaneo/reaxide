@@ -82,7 +82,11 @@ impl CharClass {
     }
 }
 
-// `usize` counts fit `u64` on Rust's supported 16-, 32-, and 64-bit targets.
+fn token_count_from_usize(count: usize) -> u64 {
+    // The public estimate is u64; larger host counts saturate rather than wrap.
+    u64::try_from(count).unwrap_or(u64::MAX)
+}
+
 fn run_tokens(class: CharClass, run: &str) -> u64 {
     match class {
         CharClass::Whitespace => 0,
@@ -92,7 +96,7 @@ fn run_tokens(class: CharClass, run: &str) -> u64 {
             if length <= SHORT_TOKEN_THRESHOLD {
                 1
             } else {
-                length.div_ceil(2) as u64
+                token_count_from_usize(length.div_ceil(2))
             }
         }
         CharClass::Word => word_tokens(run),
@@ -101,7 +105,7 @@ fn run_tokens(class: CharClass, run: &str) -> u64 {
 
 fn word_tokens(run: &str) -> u64 {
     if run.chars().any(is_cjk) {
-        return run.chars().count() as u64;
+        return token_count_from_usize(run.chars().count());
     }
     // tokenx's numeric pattern also admits `.` and `,`, but those are
     // separators, so a word run contains only digits here.
@@ -124,7 +128,7 @@ fn word_tokens(run: &str) -> u64 {
     let whole_tokens = units / chars_numerator * chars_denominator;
     let remaining_units = units % chars_numerator;
     let fractional_token = (remaining_units * chars_denominator).div_ceil(chars_numerator);
-    (whole_tokens + fractional_token) as u64
+    token_count_from_usize(whole_tokens + fractional_token)
 }
 
 fn is_cjk(character: char) -> bool {

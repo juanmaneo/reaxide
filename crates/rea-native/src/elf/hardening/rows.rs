@@ -84,10 +84,10 @@ pub(super) fn pie_row(
                 "e_type is ET_DYN and DF_1_PIE is set.",
                 pie_flag.map(|entry| file_range(entry.offset, entry.bytes)),
             )
-        } else if let Some(interp) = interp {
+        } else if let Some(interpreter) = interp {
             (
                 "e_type is ET_DYN and PT_INTERP is present.",
-                Some(file_range(interp.header_offset, header_width)),
+                Some(file_range(interpreter.header_offset, header_width)),
             )
         } else {
             ("e_type is ET_DYN and PT_INTERP is present.", None)
@@ -129,7 +129,7 @@ pub(super) fn nx_row(
     machine: u16,
     class: ElfClass,
 ) -> Result<BinaryHardeningRow, ElfHardeningFailure> {
-    let Some(stack) = stack else {
+    let Some(stack_segment) = stack else {
         let note = match machine {
             3 | 20 | 40 => {
                 "PT_GNU_STACK is absent. Linux treats that as read-implies-exec on this architecture, so the usual default is an executable stack. This inspection does not apply that default."
@@ -148,8 +148,8 @@ pub(super) fn nx_row(
             Some(note.to_owned()),
         );
     };
-    let executable = stack.header.flags & PF_X != 0;
-    let field_offset = stack
+    let executable = stack_segment.header.flags & PF_X != 0;
+    let field_offset = stack_segment
         .header_offset
         .checked_add(if class.is_wide() { 4 } else { 24 })
         .ok_or_else(|| {
@@ -179,7 +179,7 @@ pub(super) fn relro_row(
     dynamic: Option<&DynamicTable<'_>>,
     header_width: u64,
 ) -> Result<BinaryHardeningRow, ElfHardeningFailure> {
-    let Some(relro) = relro else {
+    let Some(relro_segment) = relro else {
         return row(
             BinaryHardeningProperty::Relro,
             BinaryHardeningState::Disabled,
@@ -208,7 +208,7 @@ pub(super) fn relro_row(
             "PT_GNU_RELRO is present and BIND_NOW is not set."
         }
         .to_owned(),
-        Some(file_range(relro.header_offset, header_width)?),
+        Some(file_range(relro_segment.header_offset, header_width)?),
         None,
     )
 }
@@ -275,7 +275,7 @@ pub(super) fn path_row(
             ));
         }
     };
-    let Some(dynamic) = dynamic else {
+    let Some(dynamic_table) = dynamic else {
         return row(
             property,
             BinaryHardeningState::Disabled,
@@ -285,7 +285,7 @@ pub(super) fn path_row(
             None,
         );
     };
-    let Some(entry) = dynamic.entry(dynamic_tag) else {
+    let Some(entry) = dynamic_table.entry(dynamic_tag) else {
         return row(
             property,
             BinaryHardeningState::Disabled,
@@ -295,7 +295,7 @@ pub(super) fn path_row(
             None,
         );
     };
-    let Some(strings) = dynamic.strings else {
+    let Some(strings) = dynamic_table.strings else {
         return Err(ElfHardeningFailure::malformed(format!(
             "{tag} is present without a dynamic string table"
         )));
@@ -355,10 +355,10 @@ pub(super) fn stripped_row(
             ),
         );
     }
-    let symtab = sections
+    let symtab_candidate = sections
         .iter()
         .find(|section| section.header.section_type == SHT_SYMTAB);
-    let Some(symtab) = symtab else {
+    let Some(symtab) = symtab_candidate else {
         return row(
             BinaryHardeningProperty::Stripped,
             BinaryHardeningState::Enabled,

@@ -4,6 +4,7 @@
 use std::fs;
 
 use rea_domain::cancellation::CancellationSignal;
+use rea_domain::error::{AnalysisErrorKind, InputIssueReason};
 use rea_domain::go_binary::{
     GoBinaryArchitecture, GoBinaryByteOrder, GoBinaryFormat, InspectGoBinaryInput,
 };
@@ -444,4 +445,46 @@ fn provider_inspects_one_stable_copy_of_the_current_executable() {
         }),
         "provider report should disclose the scope of Go build-info inspection",
     );
+}
+
+#[test]
+fn provider_rejects_malformed_fat_container_boundaries_as_input_errors() {
+    let directory = tempfile::tempdir().expect("create temporary artifact directory");
+    let truncated_count = vec![0xca, 0xfe, 0xba, 0xbe];
+    let excessive_count = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 129];
+    let truncated_table = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 1];
+    let mut truncated_identity = vec![0_u8; 32];
+    truncated_identity[..4].copy_from_slice(&[0xca, 0xfe, 0xba, 0xbe]);
+    put32_be(&mut truncated_identity, 4, 1);
+    put32_be(&mut truncated_identity, 8, 0x0100_0007);
+    put32_be(&mut truncated_identity, 12, 3);
+    put32_be(&mut truncated_identity, 16, 28);
+    put32_be(&mut truncated_identity, 20, 4);
+    put32_be(&mut truncated_identity, 24, 0);
+    truncated_identity[28..].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+
+    for (bytes, expected_reason) in [
+        (truncated_count, "truncated"),
+        (excessive_count, "128-slice allowance"),
+        (truncated_table, "architecture table is truncated"),
+        (truncated_identity, "truncated"),
+    ] {
+        let error = inspect(&bytes, None, &directory)
+            .expect_err("malformed universal Mach-O containers must be rejected");
+        assert!(
+            matches!(
+                error.kind(),
+                AnalysisErrorKind::Input(input)
+                    if input.issues.iter().any(|issue| {
+                        issue.reason == InputIssueReason::InvalidFormat
+                            && issue
+                                .message
+                                .as_deref()
+                                .is_some_and(|message| message.contains(expected_reason))
+                    })
+            ),
+            "expected malformed container error containing {expected_reason:?}, got {:?}",
+            error.kind()
+        );
+    }
 }

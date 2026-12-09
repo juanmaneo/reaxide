@@ -158,37 +158,39 @@ fn records_artifact_bound_evidence_with_provider_identity_and_go_architecture() 
 #[test]
 fn rejects_artifact_path_changes_and_inconsistent_go_metadata_before_evidence() {
     let path = "/tmp/go-program";
-    let mut malformed = report(path);
-    malformed.artifact.path = "/tmp/other".to_owned();
+    let mut malformed_artifact = report(path);
+    malformed_artifact.artifact.path = "/tmp/other".to_owned();
     assert!(matches!(
-        run_with_report(malformed).unwrap_err().kind(),
+        run_with_report(malformed_artifact).unwrap_err().kind(),
         AnalysisErrorKind::Output(_)
     ));
 
-    let mut malformed = report(path);
-    let mut info = valid_build_info();
-    info.header_offset = 1000;
-    malformed.build_info = Some(info);
+    let mut malformed_header_range = report(path);
+    let mut invalid_header_info = valid_build_info();
+    invalid_header_info.header_offset = 1000;
+    malformed_header_range.build_info = Some(invalid_header_info);
     assert!(matches!(
-        run_with_report(malformed).unwrap_err().kind(),
+        run_with_report(malformed_header_range).unwrap_err().kind(),
         AnalysisErrorKind::Output(_)
     ));
 
-    let mut malformed = report(path);
-    let mut info = valid_build_info();
-    info.go_version_bytes_base64 = "not-base64".to_owned();
-    malformed.build_info = Some(info);
+    let mut malformed_version_encoding = report(path);
+    let mut invalid_version_info = valid_build_info();
+    invalid_version_info.go_version_bytes_base64 = "not-base64".to_owned();
+    malformed_version_encoding.build_info = Some(invalid_version_info);
     assert!(matches!(
-        run_with_report(malformed).unwrap_err().kind(),
+        run_with_report(malformed_version_encoding)
+            .unwrap_err()
+            .kind(),
         AnalysisErrorKind::Output(_)
     ));
 
-    let mut malformed = report(path);
-    let mut info = valid_build_info();
-    info.module.path = Some("provider-invented-module".to_owned());
-    malformed.build_info = Some(info);
+    let mut malformed_module_path = report(path);
+    let mut invalid_module_info = valid_build_info();
+    invalid_module_info.module.path = Some("provider-invented-module".to_owned());
+    malformed_module_path.build_info = Some(invalid_module_info);
     assert!(matches!(
-        run_with_report(malformed).unwrap_err().kind(),
+        run_with_report(malformed_module_path).unwrap_err().kind(),
         AnalysisErrorKind::Output(_)
     ));
 }

@@ -175,7 +175,12 @@ pub(crate) const WINDOWS_CHANGE_TIME_SETTLE_MAX_POLLS: Bounds = Bounds {
 fn positive_decimal(raw: &str) -> Option<u64> {
     let well_formed = raw.starts_with(|c: char| matches!(c, '1'..='9'))
         && raw.bytes().all(|byte| byte.is_ascii_digit());
-    if well_formed { raw.parse().ok() } else { None }
+    if !well_formed {
+        return None;
+    }
+    raw.bytes().try_fold(0_u64, |value, digit| {
+        value.checked_mul(10)?.checked_add(u64::from(digit - b'0'))
+    })
 }
 
 pub(crate) fn provider_timeout_ms(setting: &str, raw: &str) -> Result<u64, String> {
@@ -383,19 +388,17 @@ pub(crate) fn ghidra_program_name(raw: &str) -> Result<String, String> {
 
 /// Upstream's `^[A-Za-z0-9_.+-]+(?:/[A-Za-z0-9_.+-]+)*:(?:LE|BE|LEBE):[1-9]\d*:...`.
 /// Variants may contain spaces but never leading or trailing ones.
-#[allow(
-    clippy::expect_used,
-    reason = "this fixed source literal is not derived from caller input; invalid syntax is a programming error"
-)]
-static GHIDRA_LANGUAGE_ID: LazyLock<Regex> = LazyLock::new(|| {
+static GHIDRA_LANGUAGE_ID: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
     Regex::new(
         r"^[A-Za-z0-9_.+-]+(?:/[A-Za-z0-9_.+-]+)*:(?:LE|BE|LEBE):[1-9][0-9]*:[A-Za-z0-9_.+-](?:[A-Za-z0-9_.+ -]*[A-Za-z0-9_.+-])?$",
     )
-    .expect("the Ghidra language ID pattern is a valid regular expression")
 });
 
 pub(crate) fn ghidra_language_id(raw: &str) -> Result<String, String> {
-    if GHIDRA_LANGUAGE_ID.is_match(raw) {
+    let pattern = GHIDRA_LANGUAGE_ID.as_ref().map_err(|error| {
+        format!("internal Ghidra language ID pattern failed to compile: {error}")
+    })?;
+    if pattern.is_match(raw) {
         Ok(raw.to_owned())
     } else {
         Err("must be a Ghidra language ID such as x86:LE:32:default".to_owned())

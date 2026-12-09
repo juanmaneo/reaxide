@@ -48,9 +48,9 @@ impl InspectNativeExportsInput {
         );
         object.finish()?;
         match (path, max_file_bytes) {
-            (Some(path), Some(max_file_bytes)) => Ok(Self {
-                path,
-                max_file_bytes,
+            (Some(admitted_path), Some(admitted_max_file_bytes)) => Ok(Self {
+                path: admitted_path,
+                max_file_bytes: admitted_max_file_bytes,
             }),
             _ => Err(Vec::new()),
         }

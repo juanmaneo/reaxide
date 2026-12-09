@@ -21,7 +21,7 @@ const LIMITATIONS: [&str; 2] = [
 ];
 
 /// OTP's `unpack_varint` accepts only values that fit a signed 64-bit word.
-const COMPACT_VALUE_MAX: u64 = i64::MAX as u64;
+const COMPACT_VALUE_MAX: u64 = u64::MAX >> 1;
 
 /// Why BEAM inspection failed without a partial result.
 ///
@@ -102,11 +102,15 @@ pub fn parse_erlang_beam(
     if form_size < 4 {
         return Err(malformed("BEAM form size is shorter than the BEAM tag."));
     }
-    range(bytes, 8, form_size as usize)?;
+    let form_length = usize::try_from(form_size)
+        .map_err(|_| malformed("BEAM form size exceeds the addressable file range."))?;
+    range(bytes, 8, form_length)?;
     if range(bytes, 8, 4)? != b"BEAM" {
         return Err(malformed("Expected a BEAM form type."));
     }
-    let form_end = 8 + form_size as usize;
+    let form_end = 8usize
+        .checked_add(form_length)
+        .ok_or_else(|| malformed("BEAM form range overflows the addressable file range."))?;
 
     let mut chunks = Vec::new();
     let mut payloads: Payloads<'_> = HashMap::new();
@@ -115,7 +119,11 @@ pub fn parse_erlang_beam(
         if form_end - at < 8 {
             return Err(malformed("BEAM chunk header is truncated."));
         }
-        if chunks.len() as u64 >= input.max_chunks {
+        let chunk_count =
+            u64::try_from(chunks.len()).map_err(|_| ErlangBeamFailure::ChunkBudget {
+                maximum: input.max_chunks,
+            })?;
+        if chunk_count >= input.max_chunks {
             return Err(ErlangBeamFailure::ChunkBudget {
                 maximum: input.max_chunks,
             });
@@ -123,22 +131,28 @@ pub fn parse_erlang_beam(
         let name = array::<4>(bytes, at)?;
         let size = u32_at(bytes, at + 4)?;
         let payload_offset = at + 8;
-        let payload = range(bytes, payload_offset, size as usize)?;
-        let padding = (4 - size % 4) % 4;
-        let padded = payload_offset + size as usize + padding as usize;
+        let payload_length = usize::try_from(size)
+            .map_err(|_| malformed("BEAM chunk size exceeds the addressable file range."))?;
+        let payload = range(bytes, payload_offset, payload_length)?;
+        let padding = usize::try_from((4 - size % 4) % 4)
+            .map_err(|_| malformed("BEAM chunk padding exceeds the addressable file range."))?;
+        let padded = payload_offset
+            .checked_add(payload_length)
+            .and_then(|payload_end| payload_end.checked_add(padding))
+            .ok_or_else(|| malformed("BEAM chunk range overflows the addressable file range."))?;
         if padded > form_end {
             return Err(malformed("BEAM chunk padding exceeds the form."));
         }
         chunks.push(BeamChunk {
-            index: u32_of(chunks.len()),
+            index: u32_of(chunks.len())?,
             name: latin1(&name),
             location: ElfFileRange {
-                offset: u32_of(at),
-                bytes: u32_of(padded - at),
+                offset: u32_of(at)?,
+                bytes: u32_of(padded - at)?,
             },
             payload: BeamChunkPayload {
                 location: ElfFileRange {
-                    offset: u32_of(payload_offset),
+                    offset: u32_of(payload_offset)?,
                     bytes: size,
                 },
                 bytes: size,
@@ -209,16 +223,19 @@ pub fn parse_erlang_beam(
 
     let module = atoms
         .as_ref()
-        .and_then(|atoms| atoms.first())
+        .and_then(|atom_table| atom_table.first())
         .map(|atom| atom.name.clone());
-    let examined_chunks = u32_of(chunks.len());
-    let examined_atoms = atoms.as_ref().map_or(0, |atoms| u32_of(atoms.len()));
+    let examined_chunks = u32_of(chunks.len())?;
+    let examined_atoms = match atoms.as_ref() {
+        Some(decoded_atoms) => u32_of(decoded_atoms.len())?,
+        None => 0,
+    };
     Ok(ErlangBeam {
         artifact,
         form: BeamForm {
             location: ElfFileRange {
                 offset: 0,
-                bytes: u32_of(form_end),
+                bytes: u32_of(form_end)?,
             },
             size: form_size,
         },
@@ -263,8 +280,12 @@ fn u32_at(bytes: &[u8], offset: usize) -> Parsed<u32> {
 
 /// Converts a file offset, length, or count. Callers bound these by the
 /// 512 MiB input ceiling or the 256-chunk ceiling, so the value always fits.
-fn u32_of(value: usize) -> u32 {
-    u32::try_from(value).unwrap_or(u32::MAX)
+fn u32_of(value: usize) -> Parsed<u32> {
+    u32::try_from(value).map_err(|error| {
+        malformed(format!(
+            "BEAM result value {value} exceeds the 32-bit range: {error}"
+        ))
+    })
 }
 
 fn malformed(message: impl Into<String>) -> ErlangBeamFailure {
@@ -290,10 +311,10 @@ fn atom_length(payload: &[u8], at: usize, compact: bool) -> Parsed<(usize, usize
     }
     let (value, next) = compact_unsigned(payload, at)?;
     let remaining = payload.len().saturating_sub(next);
-    let length = usize::try_from(value)
-        .ok()
-        .filter(|length| *length <= remaining)
-        .ok_or_else(atom_table_truncated)?;
+    let length = usize::try_from(value).map_err(|_| atom_table_truncated())?;
+    if length > remaining {
+        return Err(atom_table_truncated());
+    }
     Ok((length, next))
 }
 
@@ -327,11 +348,11 @@ fn read_compact_bytes(payload: &[u8], at: usize, count: usize) -> Parsed<u64> {
         .ok_or_else(atom_table_truncated)?;
     let mut value = 0_u64;
     for &byte in bytes {
-        let byte = u64::from(byte);
-        if value > (COMPACT_VALUE_MAX - byte) >> 8 {
+        let byte_value = u64::from(byte);
+        if value > (COMPACT_VALUE_MAX - byte_value) >> 8 {
             return Err(malformed("BEAM atom length encoding overflows."));
         }
-        value = (value << 8) | byte;
+        value = (value << 8) | byte_value;
     }
     Ok(value)
 }
@@ -397,13 +418,24 @@ fn parse_rows<const WIDTH: usize>(payload: &[u8], label: &str) -> Parsed<Vec<[u3
         return Err(truncated());
     }
     let count = u32_at(payload, 0)?;
-    let need = 4 + u64::from(count) * (WIDTH as u64) * 4;
-    if (payload.len() as u64) < need {
+    let width = u64::try_from(WIDTH).map_err(|_| truncated())?;
+    let need = u64::from(count)
+        .checked_mul(width)
+        .and_then(|row_bytes| row_bytes.checked_mul(4))
+        .and_then(|row_bytes| row_bytes.checked_add(4))
+        .ok_or_else(truncated)?;
+    let payload_length = u64::try_from(payload.len()).map_err(|_| truncated())?;
+    if payload_length < need {
         return Err(truncated());
     }
     (0..count)
         .map(|index| -> Parsed<[u32; WIDTH]> {
-            let start = 4 + index as usize * WIDTH * 4;
+            let row_index = usize::try_from(index).map_err(|_| truncated())?;
+            let start = row_index
+                .checked_mul(WIDTH)
+                .and_then(|row_offset| row_offset.checked_mul(4))
+                .and_then(|row_offset| row_offset.checked_add(4))
+                .ok_or_else(truncated)?;
             let mut row = [0; WIDTH];
             for (field, value) in row.iter_mut().enumerate() {
                 *value = u32_at(payload, start + field * 4)?;
@@ -416,7 +448,11 @@ fn parse_rows<const WIDTH: usize>(payload: &[u8], label: &str) -> Parsed<Vec<[u3
 /// The atom at one-based `index`, when the atom table decoded and the index
 /// resolves. Index zero is the unresolved sentinel.
 fn atom_at(atoms: Option<&[BeamAtom]>, index: u32) -> Option<String> {
-    let position = usize::try_from(index.checked_sub(1)?).ok()?;
+    let zero_based_index = index.checked_sub(1)?;
+    let position = match usize::try_from(zero_based_index) {
+        Ok(position) => position,
+        Err(_) => return None,
+    };
     atoms?.get(position).map(|atom| atom.name.clone())
 }
 
@@ -468,10 +504,17 @@ fn parse_code(payload: &[u8], chunk_header: usize) -> Parsed<BeamCode> {
         return Err(malformed("BEAM Code chunk is truncated."));
     }
     let info_size = u32_at(payload, 0)?;
-    if info_size < 16 || u64::from(info_size) > (payload.len() - 4) as u64 {
+    if info_size < 16 {
         return Err(malformed("BEAM Code header size is invalid."));
     }
-    let instructions_offset = 4 + info_size as usize;
+    let info_size_bytes = usize::try_from(info_size)
+        .map_err(|_| malformed("BEAM Code header size exceeds the addressable file range."))?;
+    if info_size_bytes > payload.len() - 4 {
+        return Err(malformed("BEAM Code header size is invalid."));
+    }
+    let instructions_offset = 4usize
+        .checked_add(info_size_bytes)
+        .ok_or_else(|| malformed("BEAM Code header range overflows the addressable file range."))?;
     Ok(BeamCode {
         instruction_set: u32_at(payload, 4)?,
         opcode_max: u32_at(payload, 8)?,
@@ -479,8 +522,8 @@ fn parse_code(payload: &[u8], chunk_header: usize) -> Parsed<BeamCode> {
         functions: u32_at(payload, 16)?,
         extra_header_bytes: info_size - 16,
         instructions: ElfFileRange {
-            offset: u32_of(chunk_header + 8 + instructions_offset),
-            bytes: u32_of(payload.len() - instructions_offset),
+            offset: u32_of(chunk_header + 8 + instructions_offset)?,
+            bytes: u32_of(payload.len() - instructions_offset)?,
         },
     })
 }

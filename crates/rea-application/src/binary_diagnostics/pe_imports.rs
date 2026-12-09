@@ -17,7 +17,7 @@ use rea_domain::providers::ProviderIdentity;
 use rea_native::pe::PeImportsProvider;
 use serde_json::Value;
 
-use crate::evidence::complete_provider_evidence;
+use crate::evidence::{checked_machine_architecture, complete_provider_evidence};
 
 /// Public operation name.
 pub const OPERATION: &str = "inspect_pe_imports";
@@ -121,9 +121,12 @@ fn evidence(
         path: report.artifact.path.clone(),
         sha256: report.artifact.sha256,
         format: SubjectFormat::Pe,
-        architecture: u16::try_from(report.machine)
-            .ok()
-            .and_then(BinaryArchitecture::from_pe_machine),
+        architecture: checked_machine_architecture(
+            report.machine,
+            BinaryArchitecture::from_pe_machine,
+            OPERATION,
+            MALFORMED_OUTPUT,
+        )?,
     };
     Evidence::create(Some(&target), &provider.to_evidence_provider(), observation)
         .map_err(|error| AnalysisError::evidence_integrity(error.to_string()))
@@ -137,10 +140,10 @@ fn ranges(report: &PeImports) -> Vec<ElfFileRange> {
         .collect()
 }
 
-fn directory_ranges(directory: Option<&PeImportDirectory>) -> Vec<ElfFileRange> {
-    directory
+fn directory_ranges(import_directory: Option<&PeImportDirectory>) -> Vec<ElfFileRange> {
+    import_directory
         .into_iter()
-        .flat_map(|directory| directory.locations.iter().copied())
+        .flat_map(|directory_record| directory_record.locations.iter().copied())
         .collect()
 }
 
@@ -160,6 +163,18 @@ fn valid_report(report: &PeImports, input: &InspectPeImportsInput) -> bool {
     let delay_imports = report.delay_imports.iter().fold(0usize, |total, dll| {
         total.saturating_add(dll.functions.len())
     });
+    let Ok(examined_dlls) = usize::try_from(report.coverage.examined_dlls) else {
+        return false;
+    };
+    let Ok(reported_imports) = usize::try_from(report.coverage.imports) else {
+        return false;
+    };
+    let Ok(reported_delay_imports) = usize::try_from(report.coverage.delay_imports) else {
+        return false;
+    };
+    let Ok(total_functions) = u64::try_from(imports.saturating_add(delay_imports)) else {
+        return false;
+    };
     let directories = [
         report.import_directory.as_ref(),
         report.delay_import_directory.as_ref(),
@@ -175,13 +190,13 @@ fn valid_report(report: &PeImports, input: &InspectPeImportsInput) -> bool {
         && report.delay_imports.iter().all(|dll| inside(&dll.location));
     u64::from(bytes) <= input.max_file_bytes
         && u64::from(report.coverage.examined_dlls) <= input.max_dlls
-        && dlls <= report.coverage.examined_dlls as usize
-        && imports == report.coverage.imports as usize
-        && delay_imports == report.coverage.delay_imports as usize
-        && imports.saturating_add(delay_imports) <= input.max_functions as usize
+        && dlls <= examined_dlls
+        && imports == reported_imports
+        && delay_imports == reported_delay_imports
+        && total_functions <= input.max_functions
         && (report.coverage.status
             != rea_domain::native::pe_imports::PeImportCoverageStatus::Complete
-            || (dlls == report.coverage.examined_dlls as usize && report.issues.is_empty()))
+            || (dlls == examined_dlls && report.issues.is_empty()))
         && (report.coverage.status
             != rea_domain::native::pe_imports::PeImportCoverageStatus::Partial
             || !report.issues.is_empty())

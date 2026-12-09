@@ -244,14 +244,15 @@ fn keeps_a_caller_file_size_budget_distinct_from_host_memory() {
 }
 
 #[test]
-fn reports_and_admits_compressed_names_through_max_file_bytes() {
+fn reports_and_admits_compressed_names_through_max_file_bytes()
+-> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir().unwrap();
     let bytes = compressed_elf_note_fixture(Bits::Elf64, true, 1, ".note.gnu.build-id");
     let section_offset = usize::try_from(get64le(&bytes, 40)).unwrap();
     let name_header = section_offset + usize::from(get16(&bytes, 62, true)) * 64;
     let names_offset = usize::try_from(get64le(&bytes, name_header + 24)).unwrap();
     let decoded_names_bytes = get64le(&bytes, names_offset + 8);
-    let minimum = bytes.len() as u64 + decoded_names_bytes;
+    let minimum = u64::try_from(bytes.len())? + decoded_names_bytes;
     let path = write(dir.path(), "compressed-names.elf", &bytes);
 
     let refused = failure(json!({ "path": path, "max_file_bytes": bytes.len() + 1 }));
@@ -279,6 +280,7 @@ fn reports_and_admits_compressed_names_through_max_file_bytes() {
         admitted.normalized_result["tables"][0]["name"],
         ".note.gnu.build-id"
     );
+    Ok(())
 }
 
 #[test]

@@ -70,13 +70,13 @@ pub(super) fn admit_interp(
         usize::try_from(exact(program.header.offset, "PT_INTERP range")?).map_err(|_| {
             ElfHardeningFailure::malformed("PT_INTERP range exceeds exact host precision")
         })?;
-    let end = u128::from(program.header.offset) + u128::from(program.header.file_size);
-    if end > u128::from(MAX_SAFE_INTEGER) {
+    let end_wide = u128::from(program.header.offset) + u128::from(program.header.file_size);
+    if end_wide > u128::from(MAX_SAFE_INTEGER) {
         return Err(ElfHardeningFailure::malformed(
             "PT_INTERP range exceeds exact host precision",
         ));
     }
-    let end = usize::try_from(end).map_err(|_| {
+    let end = usize::try_from(end_wide).map_err(|_| {
         ElfHardeningFailure::malformed("PT_INTERP range exceeds exact host precision")
     })?;
     if program.header.file_size < 2
@@ -106,17 +106,19 @@ fn note_table(
     alignment: u64,
     label: &str,
 ) -> Result<NoteTable, ElfHardeningFailure> {
-    let offset = exact(offset, &format!("{label} offset"))?;
-    let size = exact(size, &format!("{label} size"))?;
-    let available = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-    if offset > available || size > available - offset {
+    let exact_offset = exact(offset, &format!("{label} offset"))?;
+    let exact_size = exact(size, &format!("{label} size"))?;
+    let available = u64::try_from(bytes.len()).map_err(|_| {
+        ElfHardeningFailure::malformed("ELF file length exceeds exact host precision")
+    })?;
+    if exact_offset > available || exact_size > available - exact_offset {
         return Err(ElfHardeningFailure::malformed(format!(
             "ELF {label} extends outside the file"
         )));
     }
     Ok(NoteTable {
-        offset,
-        size,
+        offset: exact_offset,
+        size: exact_size,
         alignment,
     })
 }
@@ -200,7 +202,7 @@ fn record_boundary(boundaries: &mut HashMap<u64, Option<u64>>, at: u64, alignmen
         at,
         match known {
             None => Some(alignment),
-            Some(Some(known)) if known == alignment => Some(alignment),
+            Some(Some(previous_alignment)) if previous_alignment == alignment => Some(alignment),
             Some(_) => None,
         },
     );
@@ -446,9 +448,12 @@ fn read_gnu_property_words(
     signal: &CancellationSignal,
 ) -> Result<HashMap<u32, GnuPropertyWord>, ElfHardeningFailure> {
     let alignment = usize::try_from(property_alignment)
-        .ok()
-        .filter(|&value| value > 0)
-        .ok_or_else(|| ElfHardeningFailure::malformed("ELF property alignment is invalid"))?;
+        .map_err(|_| ElfHardeningFailure::malformed("ELF property alignment is invalid"))?;
+    if alignment == 0 {
+        return Err(ElfHardeningFailure::malformed(
+            "ELF property alignment is invalid",
+        ));
+    }
     let mut found: HashMap<u32, GnuPropertyWord> = HashMap::new();
     for (note_index, note) in notes.iter().enumerate() {
         if note_index.is_multiple_of(CANCELLATION_CHECKPOINT_STEPS) {
@@ -473,10 +478,14 @@ fn read_gnu_property_words(
             let property_type = endian.u32(descriptor, cursor).ok_or_else(|| {
                 ElfHardeningFailure::malformed("ELF GNU property record is truncated.")
             })?;
-            let data_size = endian.u32(descriptor, cursor + 4).ok_or_else(|| {
+            let data_size_word = endian.u32(descriptor, cursor + 4).ok_or_else(|| {
                 ElfHardeningFailure::malformed("ELF GNU property record is truncated.")
             })?;
-            let data_size = usize::try_from(data_size).unwrap_or(usize::MAX);
+            let data_size = usize::try_from(data_size_word).map_err(|_| {
+                ElfHardeningFailure::malformed(
+                    "ELF GNU property data extends outside the note descriptor.",
+                )
+            })?;
             if data_size > remaining - 8 {
                 return Err(ElfHardeningFailure::malformed(
                     "ELF GNU property data extends outside the note descriptor.",
@@ -552,7 +561,7 @@ pub(super) fn feature_row(
     label: &str,
     features: &FeatureNotes,
 ) -> BinaryHardeningRow {
-    let feature = features.words.get(&feature_type).copied();
+    let feature_word = features.words.get(&feature_type).copied();
     let row = |state, confidence, basis: String, location, note| BinaryHardeningRow {
         property,
         state,
@@ -580,16 +589,16 @@ pub(super) fn feature_row(
             Some(incomplete.clone()),
         );
     }
-    if let Some(feature) = feature.filter(|word| word.conflict) {
+    if let Some(conflicting_feature) = feature_word.filter(|word| word.conflict) {
         return row(
             BinaryHardeningState::Unknown,
             BinaryHardeningConfidence::Observed,
             format!("{label} GNU property notes disagree."),
-            file_range(feature.offset),
+            file_range(conflicting_feature.offset),
             None,
         );
     }
-    if feature.is_none() && !features.searched {
+    if feature_word.is_none() && !features.searched {
         let reason = format!(
             "{label} GNU property note is unknown because section headers and PT_GNU_PROPERTY are absent."
         );
@@ -601,7 +610,7 @@ pub(super) fn feature_row(
             Some(reason),
         );
     }
-    let Some(feature) = feature else {
+    let Some(feature) = feature_word else {
         return row(
             BinaryHardeningState::Disabled,
             BinaryHardeningConfidence::Observed,
@@ -633,9 +642,13 @@ pub(super) fn feature_row(
     )
 }
 
-fn file_range(offset: u64) -> Option<ElfFileRange> {
+fn file_range(absolute_offset: u64) -> Option<ElfFileRange> {
+    let file_offset = match u32::try_from(absolute_offset) {
+        Ok(file_offset) => file_offset,
+        Err(_) => return None,
+    };
     Some(ElfFileRange {
-        offset: u32::try_from(offset).ok()?,
+        offset: file_offset,
         bytes: 4,
     })
 }

@@ -200,25 +200,29 @@ fn valid_single_image(
     image: &rea_domain::native::binary_hardening::BinaryHardeningImage,
     inside: impl Fn(&rea_domain::native::elf::ElfFileRange) -> bool,
 ) -> bool {
-    let Some(machine) = image.machine else {
+    let Some(reported_machine) = image.machine else {
         return false;
     };
-    let Ok(machine) = u16::try_from(machine) else {
-        return false;
+    let machine_number = match u16::try_from(reported_machine) {
+        Ok(machine_number) => machine_number,
+        Err(_) => return false,
     };
     let (expected_architecture, properties, format_metadata_valid) = match format {
         BinaryHardeningFormat::Elf => (
-            BinaryArchitecture::from_elf_machine(machine),
+            BinaryArchitecture::from_elf_machine(machine_number),
             &ELF_HARDENING_PROPERTIES[..],
             image.byte_order.is_some(),
         ),
         BinaryHardeningFormat::Pe => {
-            let architecture = BinaryArchitecture::from_pe_machine(machine);
-            let expected_bits = architecture.and_then(|architecture| match architecture {
-                BinaryArchitecture::X86 | BinaryArchitecture::Arm => Some(ImageBits::Bits32),
-                BinaryArchitecture::X86_64 | BinaryArchitecture::Arm64 => Some(ImageBits::Bits64),
-                _ => None,
-            });
+            let architecture = BinaryArchitecture::from_pe_machine(machine_number);
+            let expected_bits =
+                architecture.and_then(|candidate_architecture| match candidate_architecture {
+                    BinaryArchitecture::X86 | BinaryArchitecture::Arm => Some(ImageBits::Bits32),
+                    BinaryArchitecture::X86_64 | BinaryArchitecture::Arm64 => {
+                        Some(ImageBits::Bits64)
+                    }
+                    _ => None,
+                });
             if expected_bits.is_some_and(|bits| image.bits != Some(bits)) {
                 return false;
             }
@@ -269,7 +273,10 @@ fn valid_macho_images(
         let Some(slice) = image.slice.as_ref() else {
             return false;
         };
-        if slice.index != index as u32
+        let Ok(expected_index) = u32::try_from(index) else {
+            return false;
+        };
+        if slice.index != expected_index
             || slice.architecture != macho_architecture_name(slice.cpu_type, slice.cpu_subtype)
             || image.machine != Some(slice.cpu_type)
             || !valid_macho_image(image, artifact_bytes, inside, false)

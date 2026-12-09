@@ -61,17 +61,17 @@ fn write(path: &Path, bytes: &[u8]) {
     fs::write(path, bytes).unwrap();
 }
 
-fn assert_keys(value: &Value, expected: &[&str]) {
+fn assert_keys(value: &Value, expected_keys: &[&str]) {
     let mut actual = value
         .as_object()
         .unwrap_or_else(|| panic!("expected an object, received {value}"))
         .keys()
         .map(String::as_str)
         .collect::<Vec<_>>();
-    let mut expected = expected.to_vec();
+    let mut sorted_expected_keys = expected_keys.to_vec();
     actual.sort_unstable();
-    expected.sort_unstable();
-    assert_eq!(actual, expected);
+    sorted_expected_keys.sort_unstable();
+    assert_eq!(actual, sorted_expected_keys);
 }
 
 fn assert_range(value: &Value) {
@@ -160,10 +160,10 @@ fn reports_the_complete_resource_inventory_and_default_budgets() {
             ],
         );
         assert_range(&resource_directory["location"]);
-        let path = resource_directory["path"].as_array().unwrap();
+        let path_members = resource_directory["path"].as_array().unwrap();
         let entries = resource_directory["entry_locations"].as_array().unwrap();
-        assert_eq!(path.len(), entries.len());
-        for identity in path {
+        assert_eq!(path_members.len(), entries.len());
+        for identity in path_members {
             assert_identity(identity);
         }
         for entry in entries {

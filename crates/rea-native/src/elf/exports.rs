@@ -62,7 +62,8 @@ pub fn parse_elf_exports(
         return Err(ElfExportsFailure::Cancelled);
     }
 
-    let bits = directory.class.bits() as u8;
+    let bits = u8::try_from(directory.class.bits())
+        .map_err(|_| ElfExportsFailure::Malformed("ELF class bit width is invalid".to_owned()))?;
     let architecture = architecture(directory.machine);
     let byte_order = if directory.endian.little {
         "little"
@@ -81,7 +82,7 @@ pub fn parse_elf_exports(
         issues,
         limitations,
     };
-    let dynsym = sections
+    let dynsym_candidate = sections
         .iter()
         .find(|section| section.header.section_type == SHT_DYNSYM);
     let dynamic_segment = directory
@@ -89,7 +90,7 @@ pub fn parse_elf_exports(
         .iter()
         .any(|program| program.header.program_type == PT_DYNAMIC);
 
-    if sections.is_empty() || (dynsym.is_none() && dynamic_segment) {
+    if sections.is_empty() || (dynsym_candidate.is_none() && dynamic_segment) {
         let reason = if sections.is_empty() {
             "The ELF has no section headers; enumerating dynamic symbols from the dynamic segment is not implemented"
         } else {
@@ -107,7 +108,7 @@ pub fn parse_elf_exports(
             limitations(),
         ));
     }
-    let Some(dynsym) = dynsym else {
+    let Some(dynsym) = dynsym_candidate else {
         let mut limits = vec![
             "The ELF has no dynamic symbol table, so it exports no dynamic symbols.".to_owned(),
         ];
@@ -121,13 +122,20 @@ pub fn parse_elf_exports(
     };
 
     let width = directory.class.symbol_bytes();
+    let width_u64 = u64::try_from(width).map_err(|_| {
+        ElfExportsFailure::Malformed("ELF dynamic symbol width is invalid".to_owned())
+    })?;
     let symbol_section = &dynsym.header;
-    let string_section = usize::try_from(symbol_section.link)
-        .ok()
-        .and_then(|index| sections.get(index));
-    if symbol_section.entry_size != width as u64
-        || symbol_section.size % width as u64 != 0
-        || symbol_section.size < width as u64
+    let string_index = usize::try_from(symbol_section.link).map_err(|_| {
+        ElfExportsFailure::Malformed(
+            "ELF dynamic symbol table entry size, length, null entry or string-table link is invalid"
+                .to_owned(),
+        )
+    })?;
+    let string_section = sections.get(string_index);
+    if symbol_section.entry_size != width_u64
+        || symbol_section.size % width_u64 != 0
+        || symbol_section.size < width_u64
         || string_section.is_none_or(|section| section.header.section_type != SHT_STRTAB)
     {
         return Err(ElfExportsFailure::Malformed(
@@ -136,7 +144,7 @@ pub fn parse_elf_exports(
         ));
     }
 
-    let count = usize::try_from(symbol_section.size / width as u64).map_err(|_| {
+    let count = usize::try_from(symbol_section.size / width_u64).map_err(|_| {
         ElfExportsFailure::Malformed("ELF dynamic symbol count is invalid".to_owned())
     })?;
     if count > MAX_NATIVE_EXPORT_ROWS {
@@ -177,10 +185,14 @@ pub fn parse_elf_exports(
     let dynsym_index = sections
         .iter()
         .position(|section| std::ptr::eq(section, dynsym));
-    let versym = dynsym_index.and_then(|index| {
+    let dynsym_index_u64 = dynsym_index.map(u64::try_from).transpose().map_err(|_| {
+        ElfExportsFailure::Malformed(
+            "ELF dynamic symbol section index exceeds exact host precision".to_owned(),
+        )
+    })?;
+    let versym = dynsym_index_u64.and_then(|index| {
         sections.iter().find(|section| {
-            section.header.section_type == SHT_GNU_VERSYM
-                && usize::try_from(section.header.link).ok() == Some(index)
+            section.header.section_type == SHT_GNU_VERSYM && u64::from(section.header.link) == index
         })
     });
     let mut version_values = None;
@@ -403,13 +415,13 @@ struct Symbol {
 
 fn read_symbol(bytes: &[u8], class: ElfClass, endian: Endian) -> Result<Symbol, ElfExportsFailure> {
     let wide = class.is_wide();
-    let name_offset = endian.u32(bytes, 0);
+    let raw_name_offset = endian.u32(bytes, 0);
     let info_at = if wide { 4 } else { 12 };
     let other_at = info_at + 1;
     let section_at = if wide { 6 } else { 14 };
     let value_at = if wide { 8 } else { 4 };
     let size_at = if wide { 16 } else { 8 };
-    let symbol = name_offset
+    let symbol = raw_name_offset
         .zip(bytes.get(info_at).copied())
         .zip(bytes.get(other_at).copied())
         .zip(endian.u16(bytes, section_at))
@@ -438,15 +450,15 @@ struct DecodedName {
 }
 
 fn read_export_name(names: &[u8], offset: u32) -> Result<&[u8], String> {
-    let offset = usize::try_from(offset)
+    let table_offset = usize::try_from(offset)
         .map_err(|_| "ELF string offset is outside its string table".to_owned())?;
-    match observe_string_table_entry(names, offset, MAXIMUM_NAME_BYTES) {
+    match observe_string_table_entry(names, table_offset, MAXIMUM_NAME_BYTES) {
         StringTableEntry::Outside => {
             Err("ELF string offset is outside its string table".to_owned())
         }
         StringTableEntry::Terminated(raw) => Ok(raw),
         StringTableEntry::Truncated { examined_bytes } => {
-            let end = offset.saturating_add(examined_bytes);
+            let end = table_offset.saturating_add(examined_bytes);
             if end < names.len() {
                 Err(format!(
                     "String termination was not established within its {MAXIMUM_NAME_BYTES}-byte read allowance"
@@ -623,16 +635,13 @@ fn version_section_data<'a>(
     label: &str,
 ) -> Result<(&'a [u8], &'a [u8], usize), String> {
     let string_index = usize::try_from(section.header.link)
-        .ok()
-        .filter(|index| {
-            sections
-                .get(*index)
-                .is_some_and(|strings| strings.header.section_type == SHT_STRTAB)
-        })
-        .ok_or_else(|| format!("{label} do not link to a string table"))?;
-    let strings = sections
+        .map_err(|_| format!("{label} do not link to a string table"))?;
+    let Some(strings) = sections
         .get(string_index)
-        .ok_or_else(|| format!("{label} do not link to a string table"))?;
+        .filter(|strings| strings.header.section_type == SHT_STRTAB)
+    else {
+        return Err(format!("{label} do not link to a string table"));
+    };
     let table = section_bytes(bytes, section.header.offset, section.header.size, label)
         .map_err(|error| error.to_string())?;
     let name_bytes = section_bytes(
@@ -737,11 +746,28 @@ fn parse_version_requirements(
                 })?;
             match names.read(string_index, strings, name_offset) {
                 Ok(decoded) => names.insert(version_index, decoded)?,
-                Err(VersionWalkFailure::Malformed(message)) => issues.push(NativeExportIssue {
-                    code: "version_unresolved".to_owned(),
-                    location: Some(hex(section.header.offset.saturating_add(auxiliary as u64))),
-                    message: format!("Version requirement name: {message}"),
-                }),
+                Err(VersionWalkFailure::Malformed(message)) => {
+                    let auxiliary_file_offset = u64::try_from(auxiliary).map_err(|_| {
+                        VersionWalkFailure::Malformed(
+                            "Version requirement auxiliary offset exceeds file precision"
+                                .to_owned(),
+                        )
+                    })?;
+                    let file_offset = section
+                        .header
+                        .offset
+                        .checked_add(auxiliary_file_offset)
+                        .ok_or_else(|| {
+                            VersionWalkFailure::Malformed(
+                                "Version requirement auxiliary file offset overflows".to_owned(),
+                            )
+                        })?;
+                    issues.push(NativeExportIssue {
+                        code: "version_unresolved".to_owned(),
+                        location: Some(hex(file_offset)),
+                        message: format!("Version requirement name: {message}"),
+                    });
+                }
                 Err(error) => return Err(error),
             }
             if item + 1 < auxiliary_count {

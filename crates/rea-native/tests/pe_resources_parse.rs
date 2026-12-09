@@ -219,20 +219,22 @@ fn rejects_malformed_cycles_duplicate_ids_and_budget_exhaustion() {
         Err(PeResourcesFailure::Malformed(_))
     ));
 
-    let fixture = pe_resource_fixture(false, None);
+    let budget_fixture = pe_resource_fixture(false, None);
     assert!(matches!(
-        parse(&fixture.bytes, 1),
+        parse(&budget_fixture.bytes, 1),
         Err(PeResourcesFailure::Limit {
             limit: PeResourcesLimit::Entries,
             ..
         })
     ));
 
-    let mut fixture = pe_resource_fixture(false, None);
-    let first = fixture.entry_offsets[0];
-    fixture.bytes.copy_within(first..first + 4, first + 8);
+    let mut duplicate_id_fixture = pe_resource_fixture(false, None);
+    let first = duplicate_id_fixture.entry_offsets[0];
+    duplicate_id_fixture
+        .bytes
+        .copy_within(first..first + 4, first + 8);
     assert!(matches!(
-        parse(&fixture.bytes, 4096),
+        parse(&duplicate_id_fixture.bytes, 4096),
         Err(PeResourcesFailure::Malformed(_))
     ));
 }
@@ -253,9 +255,10 @@ fn accepts_exact_shared_payload_ranges_and_rejects_partial_overlap() {
     assert_eq!(report.resources[0].payload, report.resources[1].payload);
 
     let mut overlapping = pe_resource_fixture(false, None);
-    let second = overlapping.data_offsets[1];
+    let overlapping_second_entry = overlapping.data_offsets[1];
     let overlap_rva = first_rva + 1;
-    overlapping.bytes[second..second + 4].copy_from_slice(&overlap_rva.to_le_bytes());
+    overlapping.bytes[overlapping_second_entry..overlapping_second_entry + 4]
+        .copy_from_slice(&overlap_rva.to_le_bytes());
     assert!(matches!(
         parse(&overlapping.bytes, 4096),
         Err(PeResourcesFailure::Malformed(_))
@@ -342,11 +345,11 @@ fn accepts_empty_payload_at_virtual_end_and_rejects_it_past_the_end() {
         Sha256Digest::of(&[]).to_string()
     );
 
-    let mut fixture = pe_resource_fixture(false, None);
-    let (virtual_size, _) = section_sizes(&fixture);
-    write_data_entry(&mut fixture, 0x2000 + virtual_size + 1, 0);
+    let mut past_end_fixture = pe_resource_fixture(false, None);
+    let (past_end_virtual_size, _) = section_sizes(&past_end_fixture);
+    write_data_entry(&mut past_end_fixture, 0x2000 + past_end_virtual_size + 1, 0);
     assert!(matches!(
-        parse(&fixture.bytes, 4096),
+        parse(&past_end_fixture.bytes, 4096),
         Err(PeResourcesFailure::Malformed(message))
             if message == "Resource RVA has missing or overlapping section mappings."
     ));

@@ -21,22 +21,22 @@ pub struct Interrupts {
 impl Interrupts {
     /// Cancel `signal()` when the process is interrupted or terminated.
     ///
-    /// Handler registration can fail only when the host forbids the signal;
-    /// the command then simply cannot be cancelled by it.
-    pub fn install() -> Self {
+    /// Install every supported interrupt handler before beginning the command.
+    /// A registration failure is returned after any earlier registrations are rolled back.
+    pub fn install() -> std::io::Result<Self> {
         #[cfg(unix)]
         {
-            let watch = unix::Watch::install();
-            Self {
+            let watch = unix::Watch::install()?;
+            Ok(Self {
                 signal: watch.signal(),
                 watch,
-            }
+            })
         }
         #[cfg(not(unix))]
         {
-            Self {
+            Ok(Self {
                 signal: CancellationSignal::new(),
-            }
+            })
         }
     }
 
@@ -79,25 +79,46 @@ mod unix {
     }
 
     impl Watch {
-        pub fn install() -> Self {
+        pub fn install() -> std::io::Result<Self> {
             let cancelled = Arc::new(AtomicBool::new(false));
             let interrupted = Arc::new(AtomicBool::new(false));
             let terminated = Arc::new(AtomicBool::new(false));
-            let registrations = [
+            let mut registrations = Vec::with_capacity(4);
+            for (signal_number, target) in [
                 (SIGINT, &cancelled),
                 (SIGINT, &interrupted),
                 (SIGTERM, &cancelled),
                 (SIGTERM, &terminated),
-            ]
-            .into_iter()
-            .filter_map(|(number, target)| flag::register(number, Arc::clone(target)).ok())
-            .collect();
-            Self {
+            ] {
+                match flag::register(signal_number, Arc::clone(target)) {
+                    Ok(registration) => registrations.push(registration),
+                    Err(registration_error) => {
+                        let mut rollback_failures = Vec::new();
+                        for registration in registrations.drain(..) {
+                            let registration_id = format!("{registration:?}");
+                            if !signal_hook::low_level::unregister(registration) {
+                                rollback_failures.push(registration_id);
+                            }
+                        }
+                        if rollback_failures.is_empty() {
+                            return Err(registration_error);
+                        }
+                        return Err(std::io::Error::new(
+                            registration_error.kind(),
+                            format!(
+                                "{registration_error}; failed to roll back signal handler(s): {}",
+                                rollback_failures.join(", ")
+                            ),
+                        ));
+                    }
+                }
+            }
+            Ok(Self {
                 cancelled,
                 interrupted,
                 terminated,
                 registrations,
-            }
+            })
         }
 
         pub fn signal(&self) -> CancellationSignal {

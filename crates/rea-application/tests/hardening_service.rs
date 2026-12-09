@@ -78,17 +78,19 @@ fn write_fixture(dir: &std::path::Path) -> String {
 
 fn macho_fixture(cpu_type: u32, flags: u32) -> Vec<u8> {
     const HEADER_SIZE: usize = 32;
-    const SEGMENT_COMMAND_SIZE: usize = 72;
-    let mut bytes = vec![0; HEADER_SIZE + SEGMENT_COMMAND_SIZE];
+    const SEGMENT_COMMAND_SIZE: u32 = 72;
+    let segment_command_size =
+        usize::try_from(SEGMENT_COMMAND_SIZE).expect("fixture segment size fits in usize");
+    let mut bytes = vec![0; HEADER_SIZE + segment_command_size];
     bytes[..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
     bytes[4..8].copy_from_slice(&cpu_type.to_le_bytes());
     bytes[8..12].copy_from_slice(&0u32.to_le_bytes());
     bytes[12..16].copy_from_slice(&2u32.to_le_bytes());
     bytes[16..20].copy_from_slice(&1u32.to_le_bytes());
-    bytes[20..24].copy_from_slice(&(SEGMENT_COMMAND_SIZE as u32).to_le_bytes());
+    bytes[20..24].copy_from_slice(&SEGMENT_COMMAND_SIZE.to_le_bytes());
     bytes[24..28].copy_from_slice(&flags.to_le_bytes());
     bytes[32..36].copy_from_slice(&0x19u32.to_le_bytes());
-    bytes[36..40].copy_from_slice(&(SEGMENT_COMMAND_SIZE as u32).to_le_bytes());
+    bytes[36..40].copy_from_slice(&SEGMENT_COMMAND_SIZE.to_le_bytes());
     bytes[40..50].copy_from_slice(b"__RESTRICT");
     bytes
 }
@@ -210,9 +212,9 @@ fn records_pe_hardening_rows_and_subject_identity_as_evidence() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("program.exe");
     fs::write(&path, pe_hardening_fixture(64, 0x4160, Some(0x500))).unwrap();
-    let path = path.to_str().unwrap();
+    let selected_path = path.to_str().unwrap();
 
-    let evidence = run(path, &CancellationSignal::new()).unwrap();
+    let evidence = run(selected_path, &CancellationSignal::new()).unwrap();
     evidence.verify().unwrap();
     let value = serde_json::to_value(&evidence).unwrap();
     let rows = value["normalized_result"]["images"][0]["rows"]
@@ -233,9 +235,9 @@ fn records_thin_macho_hardening_rows_and_file_offsets_as_evidence() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("program.macho");
     fs::write(&path, macho_fixture(ARM64, 0x0020_0002)).unwrap();
-    let path = path.to_str().unwrap();
+    let selected_path = path.to_str().unwrap();
 
-    let evidence = run(path, &CancellationSignal::new()).unwrap();
+    let evidence = run(selected_path, &CancellationSignal::new()).unwrap();
     evidence.verify().unwrap();
     let value = serde_json::to_value(&evidence).unwrap();
     let result = &value["normalized_result"];
@@ -252,7 +254,7 @@ fn records_thin_macho_hardening_rows_and_file_offsets_as_evidence() {
     assert_evidence_file_range(&value, 40, 56);
     assert_eq!(
         value["locations"][0],
-        json!({"kind": "artifact-path", "path": path})
+        json!({"kind": "artifact-path", "path": selected_path})
     );
 }
 
@@ -263,9 +265,9 @@ fn records_fat_macho_slices_and_absolute_file_offsets_as_evidence() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("universal.macho");
     fs::write(&path, fat_macho_fixture()).unwrap();
-    let path = path.to_str().unwrap();
+    let selected_path = path.to_str().unwrap();
 
-    let evidence = run(path, &CancellationSignal::new()).unwrap();
+    let evidence = run(selected_path, &CancellationSignal::new()).unwrap();
     evidence.verify().unwrap();
     let value = serde_json::to_value(&evidence).unwrap();
     let images = value["normalized_result"]["images"].as_array().unwrap();
@@ -294,18 +296,18 @@ fn records_fat_macho_slices_and_absolute_file_offsets_as_evidence() {
     assert_evidence_file_range(&value, SECOND_OFFSET + 24, SECOND_OFFSET + 28);
     assert_evidence_file_range(&value, FIRST_OFFSET + 40, FIRST_OFFSET + 56);
     assert_evidence_file_range(&value, SECOND_OFFSET + 40, SECOND_OFFSET + 56);
-    let mut expected_locations = vec![json!({"kind": "artifact-path", "path": path})];
+    let mut expected_locations = vec![json!({"kind": "artifact-path", "path": selected_path})];
     for image in images {
-        let start = image["slice"]["file_offset"].as_u64().unwrap();
+        let slice_start = image["slice"]["file_offset"].as_u64().unwrap();
         let size = image["slice"]["size"].as_u64().unwrap();
         expected_locations.push(json!({
-            "kind": "file-offset-range", "start": start, "end": start + size,
+            "kind": "file-offset-range", "start": slice_start, "end": slice_start + size,
         }));
         for row in image["rows"].as_array().unwrap() {
-            if let Some(start) = row["location"]["offset"].as_u64() {
+            if let Some(row_offset) = row["location"]["offset"].as_u64() {
                 let bytes = row["location"]["bytes"].as_u64().unwrap();
                 expected_locations.push(json!({
-                    "kind": "file-offset-range", "start": start, "end": start + bytes,
+                    "kind": "file-offset-range", "start": row_offset, "end": row_offset + bytes,
                 }));
             }
         }
@@ -366,8 +368,8 @@ fn preserves_failed_slice_ranges_but_cites_only_nonempty_in_bounds_ranges() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("failed-slice.macho");
     fs::write(&path, fat_macho_fixture()).unwrap();
-    let path = path.to_str().unwrap();
-    let original = report_for(path);
+    let selected_path = path.to_str().unwrap();
+    let original = report_for(selected_path);
     let bytes = u64::from(original.artifact.bytes);
     for status in [
         BinaryHardeningImageStatus::Malformed,
@@ -401,13 +403,16 @@ fn preserves_failed_slice_ranges_but_cites_only_nonempty_in_bounds_ranges() {
             let expected_report = serde_json::to_value(&report).unwrap();
             let provider = FakeProvider::new(report);
             let evidence = BinaryHardeningService::new(&provider)
-                .inspect(Some(&json!({"path": path})), &CancellationSignal::new())
+                .inspect(
+                    Some(&json!({"path": selected_path})),
+                    &CancellationSignal::new(),
+                )
                 .unwrap();
             evidence.verify().unwrap();
             let value = serde_json::to_value(evidence).unwrap();
             assert_eq!(value["normalized_result"], expected_report);
             assert_eq!(value["subject"]["format"], "mach-o-universal");
-            let mut locations = vec![json!({"kind": "artifact-path", "path": path})];
+            let mut locations = vec![json!({"kind": "artifact-path", "path": selected_path})];
             if located {
                 locations.push(json!({
                     "kind": "file-offset-range", "start": offset, "end": offset + size,
@@ -427,8 +432,8 @@ fn rejects_failed_macho_slices_without_required_failure_metadata() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("failed-slice.macho");
     fs::write(&path, fat_macho_fixture()).unwrap();
-    let path = path.to_str().unwrap();
-    let mut original = report_for(path);
+    let selected_path = path.to_str().unwrap();
+    let mut original = report_for(selected_path);
     original.images.truncate(1);
     let image = &mut original.images[0];
     image.status = BinaryHardeningImageStatus::Malformed;
@@ -445,13 +450,16 @@ fn rejects_failed_macho_slices_without_required_failure_metadata() {
                 report.images[0].bits =
                     Some(rea_domain::native::binary_hardening::ImageBits::Bits64)
             }
-            3 => report.images[0].rows = report_for(path).images[0].rows.clone(),
+            3 => report.images[0].rows = report_for(selected_path).images[0].rows.clone(),
             4 => report.images[0].slice = None,
             _ => unreachable!(),
         }
         let provider = FakeProvider::new(report);
         let error = BinaryHardeningService::new(&provider)
-            .inspect(Some(&json!({"path": path})), &CancellationSignal::new())
+            .inspect(
+                Some(&json!({"path": selected_path})),
+                &CancellationSignal::new(),
+            )
             .unwrap_err();
         assert!(
             matches!(error.kind(), AnalysisErrorKind::Output(_)),
@@ -465,8 +473,8 @@ fn rejects_invalid_parsed_macho_slice_ranges_and_cpu_identity() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("parsed-slice.macho");
     fs::write(&path, fat_macho_fixture()).unwrap();
-    let path = path.to_str().unwrap();
-    let original = report_for(path);
+    let selected_path = path.to_str().unwrap();
+    let original = report_for(selected_path);
     for case in 0..3 {
         let mut report = original.clone();
         let slice = report.images[0].slice.as_mut().unwrap();
@@ -478,7 +486,10 @@ fn rejects_invalid_parsed_macho_slice_ranges_and_cpu_identity() {
         }
         let provider = FakeProvider::new(report);
         let error = BinaryHardeningService::new(&provider)
-            .inspect(Some(&json!({"path": path})), &CancellationSignal::new())
+            .inspect(
+                Some(&json!({"path": selected_path})),
+                &CancellationSignal::new(),
+            )
             .unwrap_err();
         assert!(
             matches!(error.kind(), AnalysisErrorKind::Output(_)),
@@ -492,8 +503,8 @@ fn enforces_macho_hardened_runtime_state_and_exact_next_probes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("program.macho");
     fs::write(&path, macho_fixture(0x0100_000c, 0)).unwrap();
-    let path = path.to_str().unwrap();
-    let original = report_for(path);
+    let selected_path = path.to_str().unwrap();
+    let original = report_for(selected_path);
     for (index, row) in original.images[0].rows.iter().enumerate() {
         let states: &[BinaryHardeningState] =
             if row.property == BinaryHardeningProperty::HardenedRuntime {
@@ -518,8 +529,10 @@ fn enforces_macho_hardened_runtime_state_and_exact_next_probes() {
                     probe.is_none()
                 };
                 let provider = FakeProvider::new(report);
-                let result = BinaryHardeningService::new(&provider)
-                    .inspect(Some(&json!({"path": path})), &CancellationSignal::new());
+                let result = BinaryHardeningService::new(&provider).inspect(
+                    Some(&json!({"path": selected_path})),
+                    &CancellationSignal::new(),
+                );
                 if valid {
                     result.unwrap().verify().unwrap();
                 } else {

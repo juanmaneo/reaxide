@@ -77,11 +77,13 @@ impl InspectElfNotesInput {
         );
         object.finish()?;
         match (path, max_file_bytes, max_entries) {
-            (Some(path), Some(max_file_bytes), Some(max_entries)) => Ok(Self {
-                path,
-                max_file_bytes,
-                max_entries,
-            }),
+            (Some(admitted_path), Some(admitted_max_file_bytes), Some(admitted_max_entries)) => {
+                Ok(Self {
+                    path: admitted_path,
+                    max_file_bytes: admitted_max_file_bytes,
+                    max_entries: admitted_max_entries,
+                })
+            }
             // `finish` reports an issue for every member that produced `None`.
             _ => Err(Vec::new()),
         }
@@ -114,11 +116,11 @@ impl<'de> Deserialize<'de> for HexWord {
         }
         digits
             .bytes()
-            .try_fold(0u64, |value, digit| {
-                let digit = lower_hex_value(digit).ok_or_else(invalid)?;
-                value
+            .try_fold(0u64, |accumulated, byte| {
+                let nibble = lower_hex_value(byte).ok_or_else(invalid)?;
+                accumulated
                     .checked_mul(16)
-                    .map(|value| value | u64::from(digit))
+                    .map(|partial| partial | u64::from(nibble))
                     .ok_or_else(|| serde::de::Error::custom("hex word exceeds 64 bits"))
             })
             .map(Self)

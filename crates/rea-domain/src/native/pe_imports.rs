@@ -74,11 +74,16 @@ impl InspectPeImportsInput {
         );
         object.finish()?;
         match (path, max_file_bytes, max_dlls, max_functions) {
-            (Some(path), Some(max_file_bytes), Some(max_dlls), Some(max_functions)) => Ok(Self {
-                path,
-                max_file_bytes,
-                max_dlls,
-                max_functions,
+            (
+                Some(admitted_path),
+                Some(admitted_max_file_bytes),
+                Some(admitted_max_dlls),
+                Some(admitted_max_functions),
+            ) => Ok(Self {
+                path: admitted_path,
+                max_file_bytes: admitted_max_file_bytes,
+                max_dlls: admitted_max_dlls,
+                max_functions: admitted_max_functions,
             }),
             _ => Err(Vec::new()),
         }

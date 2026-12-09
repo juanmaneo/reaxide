@@ -343,10 +343,10 @@ fn rejects_truncated_nonempty_funt_payloads() {
 #[test]
 fn accepts_extended_compact_atom_lengths_and_rejects_truncated_or_overflowing_values() {
     let name = b"0123456789abcdef";
-    let compact_atom = |length: &[u8], name: &[u8]| {
+    let compact_atom = |length: &[u8], atom_name: &[u8]| {
         let mut payload = vec![0xff, 0xff, 0xff, 0xff];
         payload.extend_from_slice(length);
-        payload.extend_from_slice(name);
+        payload.extend_from_slice(atom_name);
         chunks_fixture(&[("AtU8", payload)])
     };
 

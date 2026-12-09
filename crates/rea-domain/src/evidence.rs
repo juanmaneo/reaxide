@@ -184,9 +184,11 @@ impl SubjectFormat {
     pub fn admits(self, architecture: Option<BinaryArchitecture>) -> bool {
         match (self, architecture) {
             (Self::RawBinary, _) => true,
-            (Self::GamecubeDol, architecture) => architecture == Some(BinaryArchitecture::PowerPc),
+            (Self::GamecubeDol, candidate_architecture) => {
+                candidate_architecture == Some(BinaryArchitecture::PowerPc)
+            }
             (_, None) => true,
-            (_, Some(architecture)) => !architecture.is_raw_only(),
+            (_, Some(candidate_architecture)) => !candidate_architecture.is_raw_only(),
         }
     }
 }
@@ -539,11 +541,11 @@ impl Evidence {
         mut self,
         path: impl Into<String>,
     ) -> Result<Self, EvidenceError> {
-        let path = path.into();
-        if path.contains('\0') {
+        let caller_path = path.into();
+        if caller_path.contains('\0') {
             return Err(EvidenceError::NulInPath);
         }
-        self.caller_input_path = Some(path);
+        self.caller_input_path = Some(caller_path);
         Ok(self)
     }
 }

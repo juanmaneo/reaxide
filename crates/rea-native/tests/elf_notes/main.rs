@@ -45,11 +45,11 @@ const UNSAFE_INTEGER: &str = "ELF offset or size exceeds a safe integer.";
 
 fn input_with(max_file_bytes: Option<u64>, max_entries: Option<u64>) -> InspectElfNotesInput {
     let mut input = InspectElfNotesInput::new(PATH);
-    if let Some(max_file_bytes) = max_file_bytes {
-        input.max_file_bytes = max_file_bytes;
+    if let Some(file_byte_limit) = max_file_bytes {
+        input.max_file_bytes = file_byte_limit;
     }
-    if let Some(max_entries) = max_entries {
-        input.max_entries = max_entries;
+    if let Some(entry_limit) = max_entries {
+        input.max_entries = entry_limit;
     }
     let raw = serde_json::to_value(&input).unwrap();
     assert_eq!(InspectElfNotesInput::parse(Some(&raw)), Ok(input.clone()));
@@ -118,13 +118,12 @@ fn find(report: &ElfNotes, type_name: ElfNoteTypeName) -> &ElfNoteEntry {
         .unwrap_or_else(|| panic!("no {type_name:?} entry"))
 }
 
-fn build_id(entry: &ElfNoteEntry) -> String {
+fn build_id(entry: &ElfNoteEntry) -> Option<String> {
     entry
         .gnu
         .as_ref()
         .and_then(|gnu| gnu.build_id_hex.as_ref())
         .map(ToString::to_string)
-        .unwrap_or_default()
 }
 
 fn linux_3_2_0() -> GnuAbiTag {
@@ -237,8 +236,8 @@ fn reads_gnu_build_id_and_abi_tag_notes_from_elf32_and_elf64() {
         assert_eq!(report.tables.len(), 1);
         assert_eq!(report.tables[0].kind, ElfNoteTableKind::Program);
         assert_eq!(
-            build_id(find(&report, ElfNoteTypeName::GnuBuildId)),
-            DEFAULT_BUILD_ID
+            build_id(find(&report, ElfNoteTypeName::GnuBuildId)).as_deref(),
+            Some(DEFAULT_BUILD_ID)
         );
         let abi = find(&report, ElfNoteTypeName::GnuAbiTag);
         assert_eq!(
@@ -306,7 +305,10 @@ fn preserves_unknown_elf64_section_flag_bits_without_treating_them_as_file_sizes
     });
     put64(&mut bytes, 64 + 64 + 8, 0x8000_0000_0000_0000, true);
     put64(&mut bytes, 64 + 2 * 64 + 8, 0x8000_0000_0000_0000, true);
-    assert_eq!(build_id(&parse(&bytes).entries[0]), DEFAULT_BUILD_ID);
+    assert_eq!(
+        build_id(&parse(&bytes).entries[0]).as_deref(),
+        Some(DEFAULT_BUILD_ID)
+    );
 }
 
 #[test]
@@ -329,7 +331,11 @@ fn decompresses_zlib_and_zstd_section_name_tables() {
                     Some(".note.gnu.build-id"),
                     "{context}"
                 );
-                assert_eq!(build_id(&report.entries[0]), DEFAULT_BUILD_ID, "{context}");
+                assert_eq!(
+                    build_id(&report.entries[0]).as_deref(),
+                    Some(DEFAULT_BUILD_ID),
+                    "{context}"
+                );
                 assert_eq!(report.limitations, SCOPE_LIMITATIONS, "{context}");
             }
         }
@@ -379,12 +385,12 @@ fn rejects_malformed_compressed_section_name_storage() {
                 }
                 Damage::TooLarge | Damage::TooSmall => {
                     let size = get64le(&bytes, names_offset + 8);
-                    let size = if matches!(damage, Damage::TooLarge) {
+                    let adjusted_size = if matches!(damage, Damage::TooLarge) {
                         size + 1
                     } else {
                         size - 1
                     };
-                    put64(&mut bytes, names_offset + 8, size, true);
+                    put64(&mut bytes, names_offset + 8, adjusted_size, true);
                 }
             }
             let context = format!("type={compression_type} {damage:?}");
@@ -458,6 +464,32 @@ fn reports_an_unknown_zstd_frame_for_damaged_magic() {
 }
 
 #[test]
+fn rejects_a_truncated_zstd_skippable_frame_in_a_zero_length_name_table() {
+    let mut bytes = compressed_elf_note_fixture(Bits::Elf64, true, 2, ".note.gnu.build-id");
+    let name_header = usize::try_from(get64le(&bytes, 40)).unwrap() + 2 * 64;
+    let names_offset = usize::try_from(get64le(&bytes, name_header + 24)).unwrap();
+    let mut table = vec![0_u8; 24];
+    put32(&mut table, 0, 2, true);
+    put64(&mut table, 16, 1, true);
+    table.extend([0x50, 0x2a, 0x4d, 0x18, 8, 0, 0, 0]);
+    bytes.truncate(names_offset);
+    bytes.extend(&table);
+    put64(
+        &mut bytes,
+        name_header + 32,
+        u64::try_from(table.len()).unwrap(),
+        true,
+    );
+
+    assert_eq!(
+        failure(&bytes),
+        malformed(
+            "ELF compressed section-name table could not be decompressed: Data corruption detected"
+        )
+    );
+}
+
+#[test]
 fn refuses_a_zstd_window_above_the_allowance_inside_an_image() {
     let mut bytes = compressed_elf_note_fixture(Bits::Elf64, true, 2, ".note.gnu.build-id");
     let name_header = usize::try_from(get64le(&bytes, 40)).unwrap() + 2 * 64;
@@ -491,7 +523,10 @@ fn keeps_note_facts_but_marks_section_names_unavailable_for_unknown_compression(
         ".note.gnu.build-id",
     ));
     assert_eq!(report.tables[0].name, None);
-    assert_eq!(build_id(&report.entries[0]), DEFAULT_BUILD_ID);
+    assert_eq!(
+        build_id(&report.entries[0]).as_deref(),
+        Some(DEFAULT_BUILD_ID)
+    );
     assert!(report.limitations.contains(
         &"ELF section names are unavailable because compression type 3 is unsupported.".to_owned()
     ));
@@ -620,7 +655,10 @@ fn reads_a_big_endian_elf32_gnu_build_id() {
     }));
     assert_eq!(report.byte_order, ElfByteOrder::Big);
     assert_eq!(report.machine, 20);
-    assert_eq!(build_id(&report.entries[0]), DEFAULT_BUILD_ID);
+    assert_eq!(
+        build_id(&report.entries[0]).as_deref(),
+        Some(DEFAULT_BUILD_ID)
+    );
 }
 
 #[test]
@@ -677,14 +715,23 @@ fn treats_declared_note_alignment_0_and_1_as_4_byte_padding() {
 }
 
 #[test]
-fn parses_a_host_elf_without_requiring_it_to_contain_notes() {
-    let host = ["/bin/ls", "/usr/bin/ls", "/usr/bin/env"]
-        .into_iter()
-        .filter_map(|path| std::fs::read(path).ok())
-        .find(|bytes| bytes.len() > 64 && bytes.starts_with(b"\x7fELF"));
+fn parses_a_host_elf_without_requiring_it_to_contain_notes()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut host = None;
+    for path in ["/bin/ls", "/usr/bin/ls", "/usr/bin/env"] {
+        match std::fs::read(path) {
+            Ok(bytes) if bytes.len() > 64 && bytes.starts_with(b"\x7fELF") => {
+                host = Some(bytes);
+                break;
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(Box::new(error)),
+        }
+    }
     let Some(bytes) = host else {
         eprintln!("skipped: no host ELF found");
-        return;
+        return Ok(());
     };
     let report = parse(&bytes);
     assert_eq!(report.coverage.status, ElfNotesCoverageStatus::Complete);
@@ -693,9 +740,16 @@ fn parses_a_host_elf_without_requiring_it_to_contain_notes() {
         .iter()
         .find(|entry| entry.type_name == ElfNoteTypeName::GnuBuildId)
     {
-        let id = build_id(entry);
+        let Some(id) = build_id(entry) else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "ELF GNU build-id note has no build-id bytes",
+            )
+            .into());
+        };
         assert!(!id.is_empty() && id.bytes().all(|byte| byte.is_ascii_hexdigit()));
     }
+    Ok(())
 }
 
 #[test]
@@ -1508,7 +1562,10 @@ fn keeps_gnu_notes_when_a_section_name_is_unreadable() {
             report.limitations,
             [SCOPE_LIMITATIONS[0], SCOPE_LIMITATIONS[1], limitation]
         );
-        assert_eq!(build_id(&report.entries[0]), DEFAULT_BUILD_ID);
+        assert_eq!(
+            build_id(&report.entries[0]).as_deref(),
+            Some(DEFAULT_BUILD_ID)
+        );
         assert_eq!(
             report.coverage,
             ElfNotesCoverage {

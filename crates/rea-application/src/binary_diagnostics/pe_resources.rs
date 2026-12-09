@@ -135,9 +135,12 @@ fn valid_report(report: &PeResources, input: &InspectPeResourcesInput) -> bool {
             .saturating_add(u64::from(directory.id_entries))
     });
 
+    let Ok(reported_resource_count) = usize::try_from(report.coverage.resources) else {
+        return false;
+    };
     if u64::from(artifact_bytes) > input.max_file_bytes
         || u64::from(report.coverage.examined_entries) > input.max_entries
-        || usize::try_from(report.coverage.resources).ok() != Some(report.resources.len())
+        || reported_resource_count != report.resources.len()
         || u64::from(report.coverage.examined_entries) != entries
         || !matches!(report.format.as_str(), "pe32" | "pe32-plus")
     {
@@ -171,7 +174,10 @@ fn valid_report(report: &PeResources, input: &InspectPeResourcesInput) -> bool {
         .iter()
         .enumerate()
         .all(|(index, resource)| {
-            usize::try_from(resource.index).ok() == Some(index)
+            let Ok(reported_index) = usize::try_from(resource.index) else {
+                return false;
+            };
+            reported_index == index
                 && resource.entry_locations.len() == 3
                 && resource.entry_locations.iter().all(inside)
                 && inside(&resource.data_entry_location)
@@ -191,10 +197,10 @@ fn valid_report(report: &PeResources, input: &InspectPeResourcesInput) -> bool {
         .filter(|resource| is_id(&resource.resource_type, 14))
         .count();
     report.icon_groups.len() == group_count && report.icon_groups.iter().all(|group| {
-        let Some(group_resource) = usize::try_from(group.resource_index)
-            .ok()
-            .and_then(|index| report.resources.get(index))
-        else {
+        let Ok(group_resource_index) = usize::try_from(group.resource_index) else {
+            return false;
+        };
+        let Some(group_resource) = report.resources.get(group_resource_index) else {
             return false;
         };
         if !is_id(&group_resource.resource_type, 14) {
@@ -215,37 +221,48 @@ fn valid_report(report: &PeResources, input: &InspectPeResourcesInput) -> bool {
             }) {
                 return false;
             }
-            if !image.candidate_resource_indices.iter().all(|index| {
-                usize::try_from(*index)
-                    .ok()
-                    .and_then(|index| report.resources.get(index))
-                    .is_some_and(|resource| {
-                        is_id(&resource.resource_type, 3)
-                            && matches!(resource.name, PeResourceIdentity::Id { id } if id == u32::from(image.resource_id))
-                    })
+            if !image.candidate_resource_indices.iter().all(|candidate_index| {
+                match usize::try_from(*candidate_index) {
+                    Ok(resource_index) => report.resources.get(resource_index).is_some_and(
+                        |resource| {
+                            is_id(&resource.resource_type, 3)
+                                && matches!(resource.name, PeResourceIdentity::Id { id } if id == u32::from(image.resource_id))
+                        },
+                    ),
+                    Err(_) => false,
+                }
             }) {
                 return false;
             }
             let matching_language = image.candidate_resource_indices.iter().copied().find_map(
-                |index| {
-                    usize::try_from(index)
-                        .ok()
-                        .and_then(|index| report.resources.get(index))
+                |candidate_index| {
+                    let Ok(resource_index) = usize::try_from(candidate_index) else {
+                        return None;
+                    };
+                    report
+                        .resources
+                        .get(resource_index)
                         .filter(|resource| {
                             same_identity(&resource.language, &group_resource.language)
                         })
-                        .map(|_| index)
+                        .map(|_| candidate_index)
                 },
             );
             match (matching_language, image.same_language_resource_index) {
                 (None, None) => image.size_matches.is_none(),
-                (Some(expected), Some(actual)) if expected == actual => usize::try_from(actual)
-                    .ok()
-                    .and_then(|index| report.resources.get(index))
-                    .is_some_and(|resource| {
-                        image.size_matches
-                            == Some(resource.payload.location.bytes == image.declared_bytes)
-                    }),
+                (Some(expected), Some(actual)) if expected == actual => {
+                    match usize::try_from(actual) {
+                        Ok(resource_index) => report.resources.get(resource_index).is_some_and(
+                            |resource| {
+                                image.size_matches
+                                    == Some(
+                                        resource.payload.location.bytes == image.declared_bytes,
+                                    )
+                            },
+                        ),
+                        Err(_) => false,
+                    }
+                }
                 _ => false,
             }
         })
@@ -266,19 +283,24 @@ fn is_id(identity: &PeResourceIdentity, expected: u32) -> bool {
     matches!(identity, PeResourceIdentity::Id { id } if *id == expected)
 }
 
-fn same_identity(left: &PeResourceIdentity, right: &PeResourceIdentity) -> bool {
-    match (left, right) {
-        (PeResourceIdentity::Id { id: left }, PeResourceIdentity::Id { id: right }) => {
-            left == right
+fn same_identity(
+    first_identity: &PeResourceIdentity,
+    second_identity: &PeResourceIdentity,
+) -> bool {
+    match (first_identity, second_identity) {
+        (PeResourceIdentity::Id { id: first_id }, PeResourceIdentity::Id { id: second_id }) => {
+            first_id == second_id
         }
         (
             PeResourceIdentity::Name {
-                utf16le_hex: left, ..
+                utf16le_hex: first_name,
+                ..
             },
             PeResourceIdentity::Name {
-                utf16le_hex: right, ..
+                utf16le_hex: second_name,
+                ..
             },
-        ) => left == right,
+        ) => first_name == second_name,
         _ => false,
     }
 }

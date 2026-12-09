@@ -299,7 +299,7 @@ fn decodes_certificate_and_signer_with_payload_relative_offsets() {
     let entry = first_entry(&report);
 
     assert_eq!(
-        entry.payload.bytes as usize,
+        usize::try_from(entry.payload.bytes).expect("fixture payload size fits usize"),
         payload.len(),
         "the PKCS#7 root should span the whole signedData without padding"
     );
@@ -376,7 +376,7 @@ fn accepts_constructed_indefinite_ber_and_reports_root_size() {
     let entry = first_entry(&report);
 
     assert_eq!(
-        entry.payload.bytes as usize,
+        usize::try_from(entry.payload.bytes).expect("fixture payload size fits usize"),
         ber.len(),
         "the PKCS#7 root should end at the BER end-of-contents, excluding padding"
     );
@@ -801,7 +801,7 @@ fn reads_once_and_returns_the_stable_artifact_identity() {
     assert_eq!(report.artifact.path, path);
     assert_eq!(report.artifact.sha256, Sha256Digest::of(&bytes));
     assert_eq!(
-        report.artifact.bytes as usize,
+        usize::try_from(report.artifact.bytes).expect("fixture artifact size fits usize"),
         bytes.len(),
         "the artifact size should be the number of bytes read"
     );

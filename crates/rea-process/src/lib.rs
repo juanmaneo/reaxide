@@ -117,10 +117,10 @@ impl OwnedChild {
     pub fn wait(
         mut self,
         cancellation: &CancellationSignal,
-        poll_interval: Duration,
+        requested_poll_interval: Duration,
         cleanup_timeout: Duration,
     ) -> Result<WaitOutcome, WaitFailure> {
-        let poll_interval = nonzero_poll(poll_interval);
+        let poll_interval = nonzero_poll(requested_poll_interval);
         loop {
             match self.child.try_wait() {
                 Ok(Some(status)) => return Ok(WaitOutcome::Exited(status)),

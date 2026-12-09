@@ -39,9 +39,11 @@ pub fn run(arguments: &DecompileArguments, controls: OutputControls) -> ExitCode
     })
 }
 
-fn selected_provider(explicit: Option<&str>) -> Result<AnalysisProviderSelector, AnalysisError> {
-    let provider = if let Some(explicit) = explicit {
-        parse_analysis_provider_setting(Some(explicit))
+fn selected_provider(
+    explicit_provider: Option<&str>,
+) -> Result<AnalysisProviderSelector, AnalysisError> {
+    let provider = if let Some(provider_name) = explicit_provider {
+        parse_analysis_provider_setting(Some(provider_name))
     } else {
         match std::env::var_os("REA_ANALYSIS_PROVIDER") {
             None => parse_analysis_provider_setting(None),
@@ -51,7 +53,7 @@ fn selected_provider(explicit: Option<&str>) -> Result<AnalysisProviderSelector,
             },
         }
     };
-    provider.map_err(|error| configuration_error(error, explicit.is_some()))
+    provider.map_err(|error| configuration_error(error, explicit_provider.is_some()))
 }
 
 fn kuna_settings() -> Result<KunaSettings, AnalysisError> {

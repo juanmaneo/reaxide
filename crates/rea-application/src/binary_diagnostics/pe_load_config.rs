@@ -17,7 +17,7 @@ use rea_domain::providers::ProviderIdentity;
 use rea_native::pe::PeLoadConfigProvider;
 use serde_json::Value;
 
-use crate::evidence::complete_provider_evidence;
+use crate::evidence::{checked_machine_architecture, complete_provider_evidence};
 
 /// Public operation name.
 pub const OPERATION: &str = "inspect_pe_load_config";
@@ -80,9 +80,9 @@ impl<P: PeLoadConfigPort> PeLoadConfigService<P> {
         if report.artifact.path != input.path || !valid_report(&report, &input) {
             return Err(AnalysisError::output(OPERATION, MALFORMED_OUTPUT));
         }
-        let parameters = serde_json::to_value(&input)
+        let parameters_value = serde_json::to_value(&input)
             .map_err(|_| AnalysisError::output(OPERATION, MALFORMED_OUTPUT))?;
-        let Value::Object(parameters) = parameters else {
+        let Value::Object(parameters) = parameters_value else {
             return Err(AnalysisError::output(OPERATION, MALFORMED_OUTPUT));
         };
         let result = serde_json::to_value(&report)
@@ -116,9 +116,12 @@ impl<P: PeLoadConfigPort> PeLoadConfigService<P> {
             path: report.artifact.path.clone(),
             sha256: report.artifact.sha256,
             format: SubjectFormat::Pe,
-            architecture: u16::try_from(report.machine)
-                .ok()
-                .and_then(BinaryArchitecture::from_pe_machine),
+            architecture: checked_machine_architecture(
+                report.machine,
+                BinaryArchitecture::from_pe_machine,
+                OPERATION,
+                MALFORMED_OUTPUT,
+            )?,
         };
         let evidence = Evidence::create(
             Some(&target),
@@ -136,19 +139,26 @@ fn file_range(range: &PeLoadConfigRange) -> EvidenceLocation {
         end: u64::from(range.offset) + u64::from(range.bytes),
     }
 }
-fn directory_range(directory: Option<&PeLoadConfigDirectoryLocation>) -> Option<EvidenceLocation> {
-    directory.map(|directory| EvidenceLocation::FileOffsetRange {
-        start: u64::from(directory.file_offset),
-        end: u64::from(directory.file_offset) + u64::from(directory.size),
+fn directory_range(
+    directory_location: Option<&PeLoadConfigDirectoryLocation>,
+) -> Option<EvidenceLocation> {
+    directory_location.map(|location| EvidenceLocation::FileOffsetRange {
+        start: u64::from(location.file_offset),
+        end: u64::from(location.file_offset) + u64::from(location.size),
     })
 }
-fn structure_range(range: Option<&PeLoadConfigRange>) -> Option<EvidenceLocation> {
-    range.filter(|range| range.bytes != 0).map(file_range)
+fn structure_range(structure_location: Option<&PeLoadConfigRange>) -> Option<EvidenceLocation> {
+    structure_location
+        .filter(|location| location.bytes != 0)
+        .map(file_range)
 }
 fn valid_report(report: &PeLoadConfig, input: &InspectPeLoadConfigInput) -> bool {
     let bytes = report.artifact.bytes;
     let in_bounds = |offset: u32, length: u32| offset <= bytes && length <= bytes - offset;
     let callback_count = report.tls.as_ref().map_or(0, |tls| tls.callbacks.len());
+    let Ok(examined_callbacks) = usize::try_from(report.examined_callbacks) else {
+        return false;
+    };
     let directories_fit = report
         .tls
         .as_ref()
@@ -175,8 +185,8 @@ fn valid_report(report: &PeLoadConfig, input: &InspectPeLoadConfigInput) -> bool
                 .all(|callback| callback.file_offset.is_none_or(|offset| offset < bytes))
     });
     u64::from(bytes) <= input.max_file_bytes
-        && report.examined_callbacks as usize == callback_count
-        && report.examined_callbacks as u64 <= input.max_callbacks
+        && examined_callbacks == callback_count
+        && u64::from(report.examined_callbacks) <= input.max_callbacks
         && report.bits
             == if report.format == "pe32" {
                 32

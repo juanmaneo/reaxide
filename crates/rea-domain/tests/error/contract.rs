@@ -1,13 +1,27 @@
 //! The hand-written schema checker rejects contract violations, and the
 //! Rust code and category enums match the contract schema exactly.
 
-use rea_domain::error::{AnalysisError, ErrorCategory, ErrorCode};
+use rea_domain::error::{AnalysisError, ErrorCategory, ErrorCode, IssuePathSegment};
 use serde_json::{Value, json};
 
 use crate::checker::{self, replaced as with, without};
 
 fn valid() -> Value {
     checker::continuing(&AnalysisError::timeout("inspect_binary_layout", 2500))
+}
+
+#[test]
+fn usize_issue_path_indices_use_a_checked_u64_conversion() {
+    match u64::try_from(usize::MAX) {
+        Ok(expected) => assert!(matches!(
+            IssuePathSegment::try_from(usize::MAX),
+            Ok(IssuePathSegment::Index(actual)) if actual == expected
+        )),
+        Err(_index_exceeds_u64) => assert!(matches!(
+            IssuePathSegment::try_from(usize::MAX),
+            Err(_conversion_error)
+        )),
+    }
 }
 
 #[test]

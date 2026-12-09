@@ -29,7 +29,7 @@ pub(in crate::pe) struct FileMappingIndex {
     translations: Vec<Translation>,
     run_ends: Vec<u128>,
     ambiguous_prefix: Vec<usize>,
-    previous_mapped: Vec<isize>,
+    previous_mapped: Vec<Option<usize>>,
     next_mapped: Vec<usize>,
     translation_runs: Vec<usize>,
     zero_starts: Vec<u128>,
@@ -38,19 +38,24 @@ pub(in crate::pe) struct FileMappingIndex {
 
 impl FileMappingIndex {
     /// Builds an index from the image's file-backed and zero-fill spans.
-    pub(in crate::pe) fn new(mappings: &[Mapping], zero_fills: &[ZeroFill]) -> Self {
+    pub(in crate::pe) fn new(
+        mappings: &[Mapping],
+        zero_fills: &[ZeroFill],
+    ) -> Result<Self, MappingFailure> {
         let mut events: BTreeMap<u128, (Vec<i128>, Vec<i128>)> = BTreeMap::new();
         for mapping in mappings.iter().filter(|span| span.size > 0) {
-            let Some(end) = mapping.address.checked_add(mapping.size) else {
-                continue;
-            };
-            let (Ok(offset), Ok(address)) = (
-                i128::try_from(mapping.offset),
-                i128::try_from(mapping.address),
-            ) else {
-                continue;
-            };
-            let translation = offset - address;
+            let end = mapping.address.checked_add(mapping.size).ok_or_else(|| {
+                MappingFailure::Malformed("PE file mapping range overflows".to_owned())
+            })?;
+            let file_offset = i128::try_from(mapping.offset).map_err(|_| {
+                MappingFailure::Malformed("PE mapping exceeds exact host precision".to_owned())
+            })?;
+            let virtual_address = i128::try_from(mapping.address).map_err(|_| {
+                MappingFailure::Malformed("PE mapping exceeds exact host precision".to_owned())
+            })?;
+            let translation = file_offset.checked_sub(virtual_address).ok_or_else(|| {
+                MappingFailure::Malformed("PE mapping translation overflows".to_owned())
+            })?;
             events
                 .entry(mapping.address)
                 .or_default()
@@ -75,18 +80,30 @@ impl FileMappingIndex {
                     *active.entry(*value).or_default() += 1;
                 }
             }
-            translations.push(match active.len() {
+            let translation = match active.len() {
                 0 => Translation::Gap,
-                1 => Translation::Mapped(*active.keys().next().unwrap_or(&0)),
+                1 => {
+                    let mapped = active.keys().next().copied().ok_or_else(|| {
+                        MappingFailure::Malformed(
+                            "PE mapping index lost its active translation".to_owned(),
+                        )
+                    })?;
+                    Translation::Mapped(mapped)
+                }
                 _ => Translation::Conflict,
-            });
+            };
+            translations.push(translation);
         }
         let mut run_ends = vec![0; boundaries.len()];
         for index in (0..boundaries.len()).rev() {
-            let next = boundaries
-                .get(index + 1)
-                .copied()
-                .unwrap_or(boundaries[index]);
+            let next = match boundaries.get(index + 1).copied() {
+                Some(next_boundary) => next_boundary,
+                None => *boundaries.get(index).ok_or_else(|| {
+                    MappingFailure::Malformed(
+                        "PE mapping boundary index is inconsistent".to_owned(),
+                    )
+                })?,
+            };
             run_ends[index] = if index + 1 < boundaries.len()
                 && matches!(translations[index], Translation::Mapped(_))
                 && translations[index] == translations[index + 1]
@@ -97,10 +114,10 @@ impl FileMappingIndex {
             };
         }
         let mut ambiguous_prefix = vec![0; boundaries.len() + 1];
-        let mut previous_mapped = vec![-1; boundaries.len()];
+        let mut previous_mapped = vec![None; boundaries.len()];
         let mut translation_runs = vec![0; boundaries.len()];
         let mut last_translation = None;
-        let mut last_index = -1isize;
+        let mut last_index = None;
         let mut runs = 0usize;
         for index in 0..boundaries.len() {
             ambiguous_prefix[index + 1] =
@@ -110,7 +127,7 @@ impl FileMappingIndex {
                     runs += 1;
                     last_translation = Some(value);
                 }
-                last_index = index as isize;
+                last_index = Some(index);
             }
             previous_mapped[index] = last_index;
             translation_runs[index] = runs;
@@ -123,18 +140,16 @@ impl FileMappingIndex {
             }
             next_mapped[index] = next;
         }
-        let mut zero_spans: Vec<(u128, u128)> = zero_fills
-            .iter()
-            .filter_map(|span| {
-                (span.size > 0)
-                    .then(|| {
-                        span.address
-                            .checked_add(span.size)
-                            .map(|end| (span.address, end))
-                    })
-                    .flatten()
-            })
-            .collect();
+        let mut zero_spans = Vec::new();
+        for zero_fill in zero_fills.iter().filter(|span| span.size > 0) {
+            let end = zero_fill
+                .address
+                .checked_add(zero_fill.size)
+                .ok_or_else(|| {
+                    MappingFailure::Malformed("PE zero-fill range overflows".to_owned())
+                })?;
+            zero_spans.push((zero_fill.address, end));
+        }
         zero_spans.sort_unstable_by_key(|span| span.0);
         let mut zero_starts = Vec::with_capacity(zero_spans.len());
         let mut zero_reach = Vec::with_capacity(zero_spans.len());
@@ -144,7 +159,7 @@ impl FileMappingIndex {
             zero_starts.push(start);
             zero_reach.push(reach);
         }
-        Self {
+        Ok(Self {
             boundaries,
             translations,
             run_ends,
@@ -154,7 +169,7 @@ impl FileMappingIndex {
             translation_runs,
             zero_starts,
             zero_reach,
-        }
+        })
     }
 
     /// Resolves a virtual address range to its file offset.
@@ -167,25 +182,28 @@ impl FileMappingIndex {
         let end = address
             .checked_add(size)
             .ok_or_else(|| MappingFailure::Malformed("Virtual span size is invalid".to_owned()))?;
-        let interval = last_at_or_below(&self.boundaries, address);
-        if interval < 0 {
-            return Err(MappingFailure::Unmapped(
+        let lower = last_at_or_below(&self.boundaries, address).ok_or_else(|| {
+            MappingFailure::Unmapped(
                 "Virtual address or string range is not file mapped".to_owned(),
-            ));
-        }
-        let lower = interval as usize;
-        let upper = last_at_or_below(&self.boundaries, end - 1).max(0) as usize;
-        let first = self
-            .next_mapped
-            .get(lower)
-            .copied()
-            .unwrap_or(self.boundaries.len());
-        let last = self.previous_mapped.get(upper).copied().unwrap_or(-1);
-        if self.ambiguous_prefix[upper + 1] > self.ambiguous_prefix[lower]
-            || (first <= upper
-                && last >= lower as isize
-                && self.translation_runs[first] != self.translation_runs[last as usize])
-        {
+            )
+        })?;
+        let upper = last_at_or_below(&self.boundaries, end - 1).ok_or_else(|| {
+            MappingFailure::Unmapped(
+                "Virtual address or string range is not file mapped".to_owned(),
+            )
+        })?;
+        let first = self.next_mapped.get(lower).copied().ok_or_else(|| {
+            MappingFailure::Malformed("PE next-mapping index is inconsistent".to_owned())
+        })?;
+        let last = self.previous_mapped.get(upper).copied().ok_or_else(|| {
+            MappingFailure::Malformed("PE previous-mapping index is inconsistent".to_owned())
+        })?;
+        let crosses_mapping = first <= upper
+            && last.is_some_and(|last_index| {
+                last_index >= lower
+                    && self.translation_runs[first] != self.translation_runs[last_index]
+            });
+        if self.ambiguous_prefix[upper + 1] > self.ambiguous_prefix[lower] || crosses_mapping {
             return Err(MappingFailure::Ambiguous(
                 "Virtual span has ambiguous or noncontiguous file mappings".to_owned(),
             ));
@@ -200,18 +218,20 @@ impl FileMappingIndex {
                 "Virtual address or string range is not file mapped".to_owned(),
             ));
         }
-        let zero_index = last_at_or_below(&self.zero_starts, end - 1);
-        if zero_index >= 0 && self.zero_reach[zero_index as usize] > address {
+        if last_at_or_below(&self.zero_starts, end - 1)
+            .is_some_and(|zero_index| self.zero_reach[zero_index] > address)
+        {
             return Err(MappingFailure::Ambiguous(
                 "Virtual address has ambiguous file and zero-fill mappings".to_owned(),
             ));
         }
-        let offset = i128::try_from(address)
-            .ok()
-            .and_then(|address| address.checked_add(translation))
-            .and_then(|offset| usize::try_from(offset).ok())
+        let signed_address = i128::try_from(address)
+            .map_err(|_| MappingFailure::Malformed("PE mapped offset is invalid".to_owned()))?;
+        let signed_offset = signed_address
+            .checked_add(translation)
             .ok_or_else(|| MappingFailure::Malformed("PE mapped offset is invalid".to_owned()))?;
-        Ok(offset)
+        usize::try_from(signed_offset)
+            .map_err(|_| MappingFailure::Malformed("PE mapped offset is invalid".to_owned()))
     }
 
     pub(super) fn read_cstring(
@@ -223,20 +243,31 @@ impl FileMappingIndex {
         let mut collected = Vec::new();
         let mut length = 0usize;
         while length <= max {
-            let cursor = address.checked_add(length as u128).ok_or_else(|| {
+            let length_offset = u128::try_from(length).map_err(|_| {
+                MappingFailure::Malformed("Virtual span size is invalid".to_owned())
+            })?;
+            let cursor = address.checked_add(length_offset).ok_or_else(|| {
                 MappingFailure::Malformed("Virtual span size is invalid".to_owned())
             })?;
             let start = self.offset(cursor, 1)?;
-            let interval = last_at_or_below(&self.boundaries, cursor);
-            if interval < 0 {
-                return Err(MappingFailure::Unmapped(
+            let interval = last_at_or_below(&self.boundaries, cursor).ok_or_else(|| {
+                MappingFailure::Unmapped(
                     "Virtual address or string range is not file mapped".to_owned(),
-                ));
-            }
+                )
+            })?;
             let allowance = max + 1 - length;
-            let run = usize::try_from(self.run_ends[interval as usize] - cursor)
-                .unwrap_or(allowance)
-                .min(allowance);
+            let available = self
+                .run_ends
+                .get(interval)
+                .copied()
+                .and_then(|run_end| run_end.checked_sub(cursor))
+                .ok_or_else(|| {
+                    MappingFailure::Malformed("PE mapping interval is inconsistent".to_owned())
+                })?;
+            let run = match usize::try_from(available) {
+                Ok(addressable_run) => addressable_run.min(allowance),
+                Err(_) => allowance,
+            };
             let end = start.checked_add(run).ok_or_else(|| {
                 MappingFailure::Malformed("PE mapped range is invalid".to_owned())
             })?;
@@ -247,7 +278,10 @@ impl FileMappingIndex {
             })?;
             let terminator = chunk.iter().position(|byte| *byte == 0);
             let consumed = terminator.map_or(chunk.len(), |index| index + 1);
-            self.offset(cursor, consumed as u128)?;
+            let consumed_bytes = u128::try_from(consumed).map_err(|_| {
+                MappingFailure::Malformed("Virtual span size is invalid".to_owned())
+            })?;
+            self.offset(cursor, consumed_bytes)?;
             if let Some(index) = terminator {
                 collected.extend_from_slice(&chunk[..index]);
                 return Ok(collected.into_iter().map(char::from).collect());
@@ -261,10 +295,10 @@ impl FileMappingIndex {
     }
 }
 
-fn last_at_or_below(values: &[u128], value: u128) -> isize {
+fn last_at_or_below(values: &[u128], value: u128) -> Option<usize> {
     match values.binary_search(&value) {
-        Ok(index) => index as isize,
-        Err(0) => -1,
-        Err(index) => (index - 1) as isize,
+        Ok(index) => Some(index),
+        Err(0) => None,
+        Err(index) => Some(index - 1),
     }
 }

@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use rea_domain::cancellation::CancellationSignal;
 use rea_domain::error::{AnalysisError, CallerLifetime, InputIssue, InputIssueReason};
-use rea_domain::evidence::Evidence;
+use rea_domain::evidence::{Evidence, EvidenceError};
 use rea_filesystem::absolute_caller_path;
 use serde_json::{Map, Value, json};
 
@@ -39,7 +39,13 @@ pub fn run(
     workflow: impl FnOnce(&Value, &CancellationSignal) -> Result<Evidence, AnalysisError>,
 ) -> ExitCode {
     let started = Instant::now();
-    let interrupts = Interrupts::install();
+    let interrupts = match Interrupts::install() {
+        Ok(interrupts) => interrupts,
+        Err(error) => {
+            eprintln!("rea: could not install interrupt handlers: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let outcome = inspect(selection, &interrupts, workflow);
     let (result, succeeded) = match outcome {
         Ok(evidence) => match serde_json::to_value(&evidence) {
@@ -111,12 +117,12 @@ fn raw_input(selection: &Selection<'_>) -> Result<Value, AnalysisError> {
 /// Any other text, including signs, exponents, and digits beyond `u64`, is
 /// forwarded as text for the workflow to refuse.
 fn number_or_text(text: &str) -> Value {
-    if text.bytes().all(|byte| byte.is_ascii_digit())
-        && let Ok(integer) = text.parse::<u64>()
-    {
-        Value::from(integer)
-    } else {
-        Value::from(text)
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Value::from(text);
+    }
+    match text.parse::<u64>() {
+        Ok(integer) => Value::from(integer),
+        Err(_) => Value::from(text),
     }
 }
 
@@ -126,18 +132,29 @@ fn absolute_path(operation: &'static str, path: &str) -> Result<String, Analysis
     if path.is_empty() || path.contains('\0') {
         return Ok(path.to_owned());
     }
-    absolute_caller_path(path, || {
-        std::env::current_dir()
-            .ok()
-            .and_then(|directory| directory.to_str().map(str::to_owned))
-    })
-    .map_err(|_| {
+    let path_error = |message: String| {
         AnalysisError::input(
             operation,
-            [InputIssue::new(["path"], InputIssueReason::InvalidValue)
-                .with_message("The working directory is unavailable to resolve a relative path.")],
+            [InputIssue::new(["path"], InputIssueReason::InvalidValue).with_message(message)],
         )
-    })
+    };
+    let working_directory = if path.starts_with('/') {
+        None
+    } else {
+        let directory = std::env::current_dir().map_err(|error| {
+            path_error(format!(
+                "The working directory is unavailable to resolve a relative path: {error}"
+            ))
+        })?;
+        let Some(directory_text) = directory.to_str() else {
+            return Err(path_error(
+                "The working directory is not valid UTF-8 and cannot resolve a relative path."
+                    .to_owned(),
+            ));
+        };
+        Some(directory_text.to_owned())
+    };
+    absolute_caller_path(path, || working_directory).map_err(|error| path_error(error.to_string()))
 }
 
 /// Bind the operator's selection before anything can retain the Evidence.
@@ -148,14 +165,38 @@ fn bind_caller_path(evidence: Evidence, selected: &str) -> Result<Evidence, Anal
 }
 
 /// A partial observation that is not Evidence keeps its original form.
-fn bind_partial_observation(error: AnalysisError, selected: &str) -> AnalysisError {
-    let rebound = error
-        .partial_observation()
-        .and_then(|observation| serde_json::from_value::<Evidence>(observation.clone()).ok())
-        .and_then(|evidence| evidence.with_caller_input_path(selected).ok())
-        .and_then(|evidence| serde_json::to_value(evidence).ok());
-    match rebound {
-        Some(observation) => error.with_partial_observation(observation),
-        None => error,
+fn bind_partial_observation(mut error: AnalysisError, selected: &str) -> AnalysisError {
+    let Some(original_observation) = error.partial_observation().cloned() else {
+        return error;
+    };
+    let parsed_evidence = match serde_json::from_value::<Evidence>(original_observation) {
+        Ok(parsed) => parsed,
+        // Malformed partial Evidence stays in its original, caller-visible form.
+        Err(_) => return error,
+    };
+    let caller_bound_evidence = match parsed_evidence.with_caller_input_path(selected) {
+        Ok(bound) => bound,
+        Err(EvidenceError::NulInPath) => return error,
+        Err(binding_error) => {
+            error.retain_secondary_failure(
+                AnalysisError::evidence_integrity(format!(
+                    "Could not bind the CLI caller path to partial Evidence: {binding_error}"
+                )),
+                None,
+            );
+            return error;
+        }
+    };
+    match serde_json::to_value(caller_bound_evidence) {
+        Ok(observation) => error.with_partial_observation(observation),
+        Err(serialization_error) => {
+            error.retain_secondary_failure(
+                AnalysisError::evidence_integrity(format!(
+                    "Could not serialize caller-bound partial Evidence: {serialization_error}"
+                )),
+                None,
+            );
+            error
+        }
     }
 }

@@ -99,8 +99,8 @@ pub fn parse_analysis_provider_setting(
 /// Admit Kuna's local executable and one-function timeout without admitting
 /// unrelated REA settings.
 pub fn parse_kuna_settings(
-    command: Option<&OsStr>,
-    timeout_ms: Option<&str>,
+    raw_command: Option<&OsStr>,
+    raw_timeout_ms: Option<&str>,
 ) -> Result<KunaSettings, ConfigurationError> {
     const DEFAULT_TIMEOUT_MS: u64 = 120_000;
     const COMMAND_CONSTRAINT: &str =
@@ -109,7 +109,7 @@ pub fn parse_kuna_settings(
         "REA_KUNA_TIMEOUT_MS must be a positive decimal integer; the default is 120000 ms.";
 
     let mut issues = Vec::new();
-    let command = match command {
+    let admitted_command = match raw_command {
         Some(value) => {
             let path = PathBuf::from(value);
             if path.is_absolute() && !value.to_string_lossy().contains('\0') {
@@ -130,7 +130,7 @@ pub fn parse_kuna_settings(
             None
         }
     };
-    let timeout_ms = match timeout_ms {
+    let admitted_timeout_ms = match raw_timeout_ms {
         None => Some(DEFAULT_TIMEOUT_MS),
         Some(raw) => match raw.parse::<u64>() {
             Ok(value)
@@ -156,10 +156,10 @@ pub fn parse_kuna_settings(
             issues,
         ));
     }
-    match (command, timeout_ms) {
-        (Some(command), Some(timeout_ms)) => Ok(KunaSettings {
-            command,
-            timeout_ms,
+    match (admitted_command, admitted_timeout_ms) {
+        (Some(command_path), Some(timeout_value)) => Ok(KunaSettings {
+            command: command_path,
+            timeout_ms: timeout_value,
         }),
         _ => Err(ConfigurationError::new(
             environment::INVALID_ENVIRONMENT,
@@ -193,13 +193,27 @@ pub fn parse_process_start(log_level: Option<&OsStr>) -> Result<LogLevel, Config
 pub fn parse_config(values: &HashMap<String, String>) -> Result<AppConfig, ConfigurationError> {
     let env = parse_environment(values)?;
 
-    let hopper_launcher_path = env.hopper_launcher_path.unwrap_or_else(|| {
-        host::default_hopper_launcher_path(
-            std::env::consts::OS,
-            &host::home_directory(values),
-            host::is_executable_file,
-        )
-    });
+    let hopper_launcher_path = match env.hopper_launcher_path {
+        Some(launcher_path) => launcher_path,
+        None => {
+            let home = host::home_directory(values).map_err(|non_unicode_home| {
+                ConfigurationError::new(
+                    environment::INVALID_ENVIRONMENT,
+                    vec![ConfigurationSettingIssue::new(
+                        "HOME",
+                        format!(
+                            "Host home directory is not representable as UTF-8: {non_unicode_home:?}. Set HOPPER_LAUNCHER_PATH explicitly."
+                        ),
+                    )],
+                )
+            })?;
+            host::default_hopper_launcher_path(
+                std::env::consts::OS,
+                &home,
+                host::is_executable_file,
+            )
+        }
+    };
     let ghidra_existing_project = env.ghidra_project_path.map(|path| GhidraProjectSelection {
         path,
         program_name: env.ghidra_program_name,

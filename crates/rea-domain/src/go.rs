@@ -170,9 +170,9 @@ fn parse_line(line: &str, result: &mut GoModuleMetadata, previous: &mut Option<P
 
     if line.starts_with("mod\t") || line.starts_with("dep\t") {
         let is_main = line.starts_with("mod\t");
-        let module = parse_module_line(&line[4..]);
+        let parsed_module = parse_module_line(&line[4..]);
         *previous = None;
-        if let Some(module) = module {
+        if let Some(module) = parsed_module {
             if is_main {
                 if result.main.is_none() {
                     result.main = Some(module);
@@ -286,9 +286,10 @@ fn parse_quoted(input: &str) -> Option<(String, usize)> {
     while index < bytes.len() {
         match bytes[index] {
             b'"' => {
-                return String::from_utf8(output)
-                    .ok()
-                    .map(|value| (value, index + 1));
+                return match String::from_utf8(output) {
+                    Ok(value) => Some((value, index + 1)),
+                    Err(_invalid_escaped_utf8) => None,
+                };
             }
             b'\n' => return None,
             b'\\' => {
@@ -321,7 +322,11 @@ fn parse_quoted(input: &str) -> Option<(String, usize)> {
                     let digits = bytes.get(index + 2..index + 2 + digit_count)?;
                     let value = parse_hex(digits)?;
                     if escaped == b'x' {
-                        output.push(u8::try_from(value).ok()?);
+                        let byte = match u8::try_from(value) {
+                            Ok(byte) => byte,
+                            Err(_out_of_range_escape) => return None,
+                        };
+                        output.push(byte);
                     } else {
                         let character = char::from_u32(value)?;
                         let mut encoded = [0; 4];
@@ -338,7 +343,11 @@ fn parse_quoted(input: &str) -> Option<(String, usize)> {
                 let value = u16::from(octal[0] - b'0') * 64
                     + u16::from(octal[1] - b'0') * 8
                     + u16::from(octal[2] - b'0');
-                output.push(u8::try_from(value).ok()?);
+                let byte = match u8::try_from(value) {
+                    Ok(byte) => byte,
+                    Err(_out_of_range_escape) => return None,
+                };
+                output.push(byte);
                 index += 4;
             }
             _ => {
@@ -373,20 +382,20 @@ pub fn encode_go_bytes_base64(bytes: &[u8]) -> String {
     let mut encoded = String::new();
     for chunk in bytes.chunks(3) {
         let first = chunk[0];
-        let second = chunk.get(1).copied();
-        let third = chunk.get(2).copied();
+        let second_byte = chunk.get(1).copied();
+        let third_byte = chunk.get(2).copied();
         encoded.push(char::from(ALPHABET[usize::from(first >> 2)]));
         encoded.push(char::from(
-            ALPHABET[usize::from(((first & 0b11) << 4) | second.unwrap_or(0) >> 4)],
+            ALPHABET[usize::from(((first & 0b11) << 4) | second_byte.unwrap_or(0) >> 4)],
         ));
-        if let Some(second) = second {
+        if let Some(second) = second_byte {
             encoded.push(char::from(
-                ALPHABET[usize::from(((second & 0b1111) << 2) | third.unwrap_or(0) >> 6)],
+                ALPHABET[usize::from(((second & 0b1111) << 2) | third_byte.unwrap_or(0) >> 6)],
             ));
         } else {
             encoded.push('=');
         }
-        if let Some(third) = third {
+        if let Some(third) = third_byte {
             encoded.push(char::from(ALPHABET[usize::from(third & 0b11_1111)]));
         } else {
             encoded.push('=');

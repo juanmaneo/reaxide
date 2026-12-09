@@ -136,7 +136,11 @@ fn read_attributes(cursor: &mut Cursor<'_>, pool: &Pool, count: u16) -> Option<(
         if !pool.has_tag(name, &[1]) {
             return None;
         }
-        cursor.take(usize::try_from(length).ok()?)?;
+        let attribute_length = match usize::try_from(length) {
+            Ok(attribute_length) => attribute_length,
+            Err(_) => return None,
+        };
+        cursor.take(attribute_length)?;
     }
     Some(())
 }

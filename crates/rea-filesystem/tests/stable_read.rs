@@ -26,11 +26,14 @@ fn read(
 fn reads_exact_bytes_and_digest_without_modifying_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("image");
-    let contents: Vec<u8> = (0..200_000_u32).map(|i| (i % 251) as u8).collect();
+    let contents: Vec<u8> = (0..200_000_u32)
+        .map(|index| u8::try_from(index % 251).expect("remainder modulo 251 fits in u8"))
+        .collect();
     fs::write(&path, &contents).unwrap();
     let before = fs::metadata(&path).unwrap();
+    let maximum_bytes = u64::try_from(contents.len()).expect("test fixture length fits in u64");
 
-    let snapshot = read(&path, contents.len() as u64).unwrap();
+    let snapshot = read(&path, maximum_bytes).unwrap();
 
     assert_eq!(snapshot.bytes, contents);
     assert_eq!(snapshot.sha256, Sha256Digest::of(&contents));
@@ -78,8 +81,11 @@ fn reads_an_empty_file() {
 fn streams_the_same_bytes_and_digest_as_a_buffered_read() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("image");
-    let contents: Vec<u8> = (0..200_000_u32).map(|i| (i % 251) as u8).collect();
+    let contents: Vec<u8> = (0..200_000_u32)
+        .map(|index| u8::try_from(index % 251).expect("remainder modulo 251 fits in u8"))
+        .collect();
     fs::write(&path, &contents).unwrap();
+    let maximum_bytes = u64::try_from(contents.len()).expect("test fixture length fits in u64");
 
     let mut streamed = Vec::new();
     let mut admitted = None;
@@ -92,9 +98,9 @@ fn streams_the_same_bytes_and_digest_as_a_buffered_read() {
     })
     .unwrap();
 
-    assert_eq!(admitted, Some(contents.len() as u64));
+    assert_eq!(admitted, Some(maximum_bytes));
     assert_eq!(streamed, contents);
-    assert_eq!(digest, read(&path, contents.len() as u64).unwrap().sha256);
+    assert_eq!(digest, read(&path, maximum_bytes).unwrap().sha256);
 }
 
 #[test]
@@ -236,10 +242,14 @@ fn rejects_a_directory_and_a_fifo() {
     ));
 
     let fifo = dir.path().join("fifo");
-    let status = Command::new("mkfifo").arg(&fifo).status();
-    if status.is_ok_and(|status| status.success()) {
-        let error = read(&fifo, 64).unwrap_err();
-        assert!(matches!(error, StableReadError::NotRegularFile { .. }));
+    match Command::new("mkfifo").arg(&fifo).status() {
+        Ok(status) if status.success() => {
+            let fifo_error = read(&fifo, 64).unwrap_err();
+            assert!(matches!(fifo_error, StableReadError::NotRegularFile { .. }));
+        }
+        Ok(status) => panic!("mkfifo failed with {status}"),
+        Err(mkfifo_error) if mkfifo_error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(mkfifo_error) => panic!("failed to execute mkfifo: {mkfifo_error}"),
     }
 }
 
@@ -257,9 +267,13 @@ fn reports_permission_denial_as_a_classified_host_error() {
     let path = dir.path().join("locked");
     fs::write(&path, b"secret").unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
-    if fs::read(&path).is_ok() {
-        // Privileged hosts bypass file modes.
-        return;
+    match fs::read(&path) {
+        Ok(_) => {
+            // Privileged hosts bypass file modes.
+            return;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {}
+        Err(error) => panic!("expected permission denial when reading the fixture: {error}"),
     }
     let error = read(&path, 64).unwrap_err();
     assert_eq!(error.errno(), Some(ErrnoCode::Eacces));

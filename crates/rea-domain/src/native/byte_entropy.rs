@@ -65,11 +65,16 @@ impl InspectByteEntropyInput {
         let length = object.optional_integer("length", 0, MAX_SAFE_INTEGER);
         object.finish()?;
         match (path, block_size, offset, length) {
-            (Some(path), Some(block_size), Some(offset), Some(length)) => Ok(Self {
-                path,
-                block_size,
-                offset,
-                length,
+            (
+                Some(admitted_path),
+                Some(admitted_block_size),
+                Some(admitted_offset),
+                Some(admitted_length),
+            ) => Ok(Self {
+                path: admitted_path,
+                block_size: admitted_block_size,
+                offset: admitted_offset,
+                length: admitted_length,
             }),
             // `finish` reports an issue for every member that produced `None`.
             _ => Err(Vec::new()),
@@ -165,6 +170,8 @@ pub fn entropy_from_counts(counts: &[u64], length: u64) -> f64 {
     if length == 0 {
         return 0.0;
     }
+    // IEEE-754 approximation is intentional for this floating entropy measure;
+    // the result is rounded to four decimal places below.
     let total = length as f64;
     let mut entropy = 0.0_f64;
     for &count in counts {

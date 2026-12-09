@@ -51,12 +51,21 @@ pub(super) fn calculate(imports: &[PeImportDll], facts: ImphashFacts) -> PeImpor
         let library = strip_extension(dll_name);
         let ordinal_dll_name = dll_name.to_ascii_lowercase();
         for function in &dll.functions {
-            let function_name = function.name.clone().unwrap_or_else(|| {
-                let ordinal = function.ordinal.unwrap_or(0);
-                ordinal_name(&ordinal_dll_name, ordinal)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("ord{ordinal}"))
-            });
+            let function_name = match function.name.as_deref() {
+                Some(name) => name.to_owned(),
+                None => {
+                    let Some(ordinal) = function.ordinal else {
+                        return withheld(format!(
+                            "Standard import descriptor {} contains a function with neither a name nor an ordinal.",
+                            dll.index
+                        ));
+                    };
+                    match ordinal_name(&ordinal_dll_name, ordinal) {
+                        Some(name) => name.to_owned(),
+                        None => format!("ord{ordinal}"),
+                    }
+                }
+            };
             parts.push(format!("{library}.{}", function_name.to_lowercase()));
         }
     }
@@ -102,7 +111,15 @@ fn table_divergence(dll: &PeImportDll, facts: &ImphashFacts) -> Option<String> {
     let max_length = if next > oft || next > ft {
         (next - oft).max(next - ft)
     } else {
-        i128::from(facts.file_bytes as u64) - i128::from(dll.location.offset)
+        let file_bytes = match u64::try_from(facts.file_bytes) {
+            Ok(file_bytes) => i128::from(file_bytes),
+            Err(_) => {
+                return Some(format!(
+                    "{label} file size exceeds the integer range used for pefile compatibility."
+                ));
+            }
+        };
+        file_bytes - i128::from(dll.location.offset)
     };
     let table_rva = if dll.original_first_thunk_rva == 0 {
         u128::from(dll.first_thunk_rva)
@@ -111,13 +128,51 @@ fn table_divergence(dll: &PeImportDll, facts: &ImphashFacts) -> Option<String> {
     };
     let mut named = Vec::new();
     for (index, row) in dll.functions.iter().enumerate() {
-        if (index as i128) * i128::from(width) >= max_length {
+        let relative_index = match i128::try_from(index) {
+            Ok(relative_index) => relative_index,
+            Err(_) => {
+                return Some(format!(
+                    "{label} lookup table index exceeds pefile's descriptor-relative range."
+                ));
+            }
+        };
+        let relative_bytes = match relative_index.checked_mul(i128::from(width)) {
+            Some(relative_bytes) => relative_bytes,
+            None => {
+                return Some(format!("{label} lookup table offset overflows."));
+            }
+        };
+        if relative_bytes >= max_length {
             return Some(format!(
                 "{label} lookup table runs past pefile's descriptor-relative bound."
             ));
         }
-        let thunk = u128::from_str_radix(&row.thunk_hex, 16).ok()?;
-        let entry_rva = table_rva + index as u128 * u128::from(width);
+        let thunk = match u128::from_str_radix(&row.thunk_hex, 16) {
+            Ok(thunk) => thunk,
+            Err(_) => {
+                return Some(format!(
+                    "{label} contains a malformed normalized thunk value; its import hash cannot be established."
+                ));
+            }
+        };
+        let address_index = match u128::try_from(index) {
+            Ok(address_index) => address_index,
+            Err(_) => {
+                return Some(format!(
+                    "{label} lookup table index exceeds the addressable range."
+                ));
+            }
+        };
+        let entry_offset = match address_index.checked_mul(u128::from(width)) {
+            Some(entry_offset) => entry_offset,
+            None => {
+                return Some(format!("{label} lookup table offset overflows."));
+            }
+        };
+        let entry_rva = match table_rva.checked_add(entry_offset) {
+            Some(entry_rva) => entry_rva,
+            None => return Some(format!("{label} lookup table RVA overflows.")),
+        };
         if let Some(reason) = row_divergence(row, thunk, table_rva, entry_rva) {
             return Some(format!("{label} {reason}"));
         }
@@ -194,11 +249,13 @@ fn address_divergence(addresses: &[u128]) -> Option<String> {
 
 fn strip_extension(name: &str) -> String {
     let lower = name.to_lowercase();
-    [".dll", ".sys", ".ocx"]
+    match [".dll", ".sys", ".ocx"]
         .iter()
         .find_map(|extension| lower.strip_suffix(extension))
-        .unwrap_or(&lower)
-        .to_owned()
+    {
+        Some(stem) => stem.to_owned(),
+        None => lower,
+    }
 }
 
 fn valid_dll_name(name: &str) -> bool {

@@ -33,8 +33,8 @@ pub(super) fn symbol_count(
         }
         None => None,
     };
-    if let (Some(classic), Some(gnu)) = (classic, gnu)
-        && classic != gnu
+    if let (Some(classic_count), Some(gnu_count)) = (classic, gnu)
+        && classic_count != gnu_count
     {
         return Err(ElfHardeningFailure::malformed(
             "ELF DT_HASH and DT_GNU_HASH report different symbol counts",
@@ -48,9 +48,9 @@ fn read_elf_hash_symbol_count(
 ) -> Result<u64, ElfHardeningFailure> {
     let buckets = read(0)
         .map_err(|reason| ElfHardeningFailure::malformed(format!("DT_HASH header {reason}")))?;
-    let count = read(4)
+    let count_word = read(4)
         .map_err(|reason| ElfHardeningFailure::malformed(format!("DT_HASH header {reason}")))?;
-    let count = u64::from(count);
+    let count = u64::from(count_word);
     if count > MAX_TABLE_ENTRIES {
         return Err(structure_failure(count, "ELF DT_HASH symbol table"));
     }
@@ -94,11 +94,15 @@ fn read_elf_gnu_hash_symbol_count(
             "DT_GNU_HASH buckets are malformed",
         ));
     }
-    let buckets_at = 16_u64
-        .checked_add(bloom_words * word_bytes as u64)
-        .ok_or_else(|| {
-            ElfHardeningFailure::malformed("DT_GNU_HASH buckets extend outside the file")
-        })?;
+    let word_bytes_u64 = u64::try_from(word_bytes).map_err(|_| {
+        ElfHardeningFailure::malformed("DT_GNU_HASH word width exceeds exact host precision")
+    })?;
+    let bloom_bytes = bloom_words.checked_mul(word_bytes_u64).ok_or_else(|| {
+        ElfHardeningFailure::malformed("DT_GNU_HASH bloom filter extends outside the file")
+    })?;
+    let buckets_at = 16_u64.checked_add(bloom_bytes).ok_or_else(|| {
+        ElfHardeningFailure::malformed("DT_GNU_HASH buckets extend outside the file")
+    })?;
     let prefix_bytes = buckets_at.checked_add(buckets * 4).ok_or_else(|| {
         ElfHardeningFailure::malformed("DT_GNU_HASH buckets extend outside the file")
     })?;
@@ -174,10 +178,11 @@ fn read_hash_word(
     if end > mapping.available {
         return Err("crosses another PT_LOAD mapping".to_owned());
     }
-    let relative = usize::try_from(relative).map_err(|_| "extends outside the file".to_owned())?;
+    let relative_offset =
+        usize::try_from(relative).map_err(|_| "extends outside the file".to_owned())?;
     let at = mapping
         .offset
-        .checked_add(relative)
+        .checked_add(relative_offset)
         .ok_or_else(|| "extends outside the file".to_owned())?;
     let word = bytes
         .get(at..at.saturating_add(4))

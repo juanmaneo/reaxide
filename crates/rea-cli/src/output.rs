@@ -3,7 +3,7 @@
 //! Upstream reference: `jsonOutputParts` in `upstream:src/cli/jsonOutput.ts`.
 
 use std::io::{self, IsTerminal, Write};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rea_domain::json::{JsonLayout, write_json};
 use serde_json::Value;
@@ -41,5 +41,11 @@ pub fn write_document(value: &Value, controls: OutputControls) -> io::Result<()>
 
 /// Whole milliseconds since `started`, rounded as upstream's `Math.round` does.
 pub fn elapsed_ms(started: Instant) -> u64 {
-    (started.elapsed().as_secs_f64() * 1000.0).round() as u64
+    rounded_milliseconds(started.elapsed())
+}
+
+fn rounded_milliseconds(elapsed: Duration) -> u64 {
+    let milliseconds = elapsed.as_nanos().saturating_add(500_000) / 1_000_000;
+    // CLI timing is a u64 field, so unrepresentable durations retain its maximum.
+    u64::try_from(milliseconds).unwrap_or(u64::MAX)
 }

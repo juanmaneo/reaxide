@@ -40,7 +40,17 @@ pub(super) fn map_virtual_address(
             ));
         }
         let offset = exact(u128::from(header.offset) + delta, "ELF virtual address")?;
-        let backed = header.file_size - delta as u64;
+        let delta_file_size = u64::try_from(delta).map_err(|_| {
+            ElfHardeningFailure::malformed(
+                "ELF virtual address delta exceeds file-backed precision",
+            )
+        })?;
+        let backed = header
+            .file_size
+            .checked_sub(delta_file_size)
+            .ok_or_else(|| {
+                ElfHardeningFailure::malformed("ELF virtual address delta exceeds file-backed size")
+            })?;
         matches.push((*load, offset, backed));
     }
 
@@ -81,7 +91,11 @@ pub(super) fn map_virtual_address(
         if boundary > u128::from(va) {
             let distance = boundary - u128::from(va);
             if distance < u128::from(available) {
-                available = distance as u64;
+                available = u64::try_from(distance).map_err(|_| {
+                    ElfHardeningFailure::malformed(
+                        "ELF PT_LOAD boundary distance exceeds exact host precision",
+                    )
+                })?;
             }
         }
     }

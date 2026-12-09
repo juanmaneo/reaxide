@@ -132,13 +132,19 @@ fn valid_report(report: &ErlangBeam, input: &InspectErlangBeamInput) -> bool {
     let inside = |range: &ElfFileRange| {
         range.bytes <= artifact_bytes && range.offset <= artifact_bytes - range.bytes
     };
-    let atoms_within_budget = report
-        .atoms
-        .as_ref()
-        .is_none_or(|atoms| atoms.len() as u64 <= input.max_atoms);
+    let atoms_within_budget = match report.atoms.as_ref() {
+        None => true,
+        Some(atoms) => match u64::try_from(atoms.len()) {
+            Ok(atom_count) => atom_count <= input.max_atoms,
+            Err(_) => false,
+        },
+    };
+    let Ok(chunk_count) = u64::try_from(report.chunks.len()) else {
+        return false;
+    };
     u64::from(artifact_bytes) <= input.max_file_bytes
         && u64::from(report.coverage.examined_chunks) <= input.max_chunks
-        && report.chunks.len() as u64 <= input.max_chunks
+        && chunk_count <= input.max_chunks
         && u64::from(report.coverage.atoms) <= input.max_atoms
         && atoms_within_budget
         && inside(&report.form.location)

@@ -122,13 +122,12 @@ pub(crate) fn parse_pe_certificates(
     let table_bytes = bytes
         .get(table_offset..table_end)
         .ok_or_else(|| malformed("PE certificate table leaves the artifact."))?;
-    let directory_location = headers
+    let security_directory_offset = headers
         .security_directory_offset
-        .and_then(|offset| range(offset, 8))
         .ok_or_else(|| malformed("PE security-directory location is invalid."))?;
+    let directory_location = range(security_directory_offset, 8)?;
     let table = PeCertificateTableLocation {
-        location: range(table_offset, table_size)
-            .ok_or_else(|| malformed("PE certificate table location is invalid."))?,
+        location: range(table_offset, table_size)?,
         data_directory_location: directory_location,
     };
 
@@ -141,8 +140,19 @@ pub(crate) fn parse_pe_certificates(
         if table_bytes.len() - at < 8 {
             return Err(malformed("WIN_CERTIFICATE header is truncated."));
         }
-        let examined = entries.len().saturating_add(1);
-        if u64::try_from(examined).unwrap_or(u64::MAX) > input.max_entries {
+        let examined = entries.len().checked_add(1).ok_or_else(|| {
+            PeCertificatesFailure::EntryLimit(format!(
+                "PE certificate table exceeds the {}-entry budget.",
+                input.max_entries
+            ))
+        })?;
+        let examined_u64 = u64::try_from(examined).map_err(|_| {
+            PeCertificatesFailure::EntryLimit(format!(
+                "PE certificate table exceeds the {}-entry budget.",
+                input.max_entries
+            ))
+        })?;
+        if examined_u64 > input.max_entries {
             return Err(PeCertificatesFailure::EntryLimit(format!(
                 "PE certificate table exceeds the {}-entry budget.",
                 input.max_entries
@@ -198,7 +208,7 @@ pub(crate) fn parse_pe_certificates(
             if padding_bytes != 0
                 && (8usize
                     .checked_add(entry_payload.len())
-                    .is_none_or(|length| length != aligned_length)
+                    .is_none_or(|computed_entry_length| computed_entry_length != aligned_length)
                     || !entry_payload
                         .get(decoded.root_bytes..)
                         .is_some_and(|padding| padding.iter().all(|byte| *byte == 0)))
@@ -230,15 +240,13 @@ pub(crate) fn parse_pe_certificates(
             .map_err(|_| malformed("WIN_CERTIFICATE entry index exceeds the result range."))?;
         entries.push(PeCertificateEntry {
             index: entry_index,
-            location: range(entry_offset, length_usize)
-                .ok_or_else(|| malformed("WIN_CERTIFICATE file range overflows."))?,
+            location: range(entry_offset, length_usize)?,
             length,
             revision,
             certificate_type,
             certificate_type_name: named_type,
             payload: PeCertificatePayload {
-                location: range(payload_offset, payload.len())
-                    .ok_or_else(|| malformed("WIN_CERTIFICATE payload range overflows."))?,
+                location: range(payload_offset, payload.len())?,
                 bytes: payload_bytes,
                 sha256: sha256(payload),
             },
@@ -254,11 +262,18 @@ pub(crate) fn parse_pe_certificates(
         at = next;
     }
 
-    let certificates = entries.iter().fold(0u32, |count, entry| {
-        count.saturating_add(entry.pkcs7.as_ref().map_or(0, |pkcs7| {
-            u32::try_from(pkcs7.certificates.len()).unwrap_or(u32::MAX)
-        }))
-    });
+    let certificates = entries.iter().try_fold(0_u32, |count, entry| {
+        let certificate_count = match entry.pkcs7.as_ref() {
+            Some(pkcs7) => u32::try_from(pkcs7.certificates.len())
+                .map_err(|_| malformed("PE certificate count exceeds the 32-bit result range"))?,
+            None => 0,
+        };
+        count
+            .checked_add(certificate_count)
+            .ok_or_else(|| malformed("PE certificate count overflows"))
+    })?;
+    let examined_entries = u32::try_from(entries.len())
+        .map_err(|_| malformed("PE certificate entry count exceeds the 32-bit result range"))?;
     let mut limitations = LIMITATIONS
         .iter()
         .map(|value| (*value).to_owned())
@@ -281,7 +296,7 @@ pub(crate) fn parse_pe_certificates(
             } else {
                 PeCertificateCoverageStatus::Complete
             },
-            examined_entries: u32::try_from(entries.len()).unwrap_or(u32::MAX),
+            examined_entries,
             certificates,
         },
         entries,
@@ -312,8 +327,7 @@ fn project_pkcs7(
                 .checked_add(start)
                 .ok_or_else(|| malformed("X.509 certificate file offset overflows."))?;
             Ok(PeEmbeddedCertificate {
-                location: range(offset, encoded.len())
-                    .ok_or_else(|| malformed("X.509 certificate range overflows."))?,
+                location: range(offset, encoded.len())?,
                 der_sha256: sha256(encoded),
                 serial_hex: certificate.serial_hex,
                 issuer: project_name(certificate.issuer),
@@ -488,10 +502,14 @@ fn require_range(bytes: &[u8], offset: usize, length: usize) -> Result<(), PeCer
     Ok(())
 }
 
-fn range(offset: usize, bytes: usize) -> Option<PeCertificateRange> {
-    Some(PeCertificateRange {
-        offset: u32::try_from(offset).ok()?,
-        bytes: u32::try_from(bytes).ok()?,
+fn range(offset: usize, bytes: usize) -> Result<PeCertificateRange, PeCertificatesFailure> {
+    let report_offset =
+        u32::try_from(offset).map_err(|_| malformed("PE file offset exceeds the result range."))?;
+    let report_bytes = u32::try_from(bytes)
+        .map_err(|_| malformed("PE file range length exceeds the result range."))?;
+    Ok(PeCertificateRange {
+        offset: report_offset,
+        bytes: report_bytes,
     })
 }
 

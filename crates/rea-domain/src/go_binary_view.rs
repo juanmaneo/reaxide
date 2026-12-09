@@ -111,24 +111,24 @@ pub fn project_go_binary_view(
 }
 
 fn summary(parent: &Evidence, report: &GoBinary) -> Value {
-    let info = report.build_info.as_ref();
+    let build_info = report.build_info.as_ref();
     let runtime_unknown =
         "Embedded build records do not establish complete runtime dependencies or target behavior.";
-    let mut unknowns = vec![runtime_unknown.to_owned()];
-    match info {
-        None => unknowns.push(
+    let mut unknown_messages = vec![runtime_unknown.to_owned()];
+    match build_info {
+        None => unknown_messages.push(
             "Build information is unavailable; language and dependencies remain unknown."
                 .to_owned(),
         ),
-        Some(info) => {
-            if !info.module.complete {
-                unknowns.push(
+        Some(module_info) => {
+            if !module_info.module.complete {
+                unknown_messages.push(
                     "Some module records were not parsed; consult the complete parent Evidence for original lines and bytes."
                         .to_owned(),
                 );
             }
-            if info.module.main.is_none() {
-                unknowns.push(
+            if module_info.module.main.is_none() {
+                unknown_messages.push(
                     "No main module was decoded; embedded dependency coverage remains unknown."
                         .to_owned(),
                 );
@@ -145,8 +145,8 @@ fn summary(parent: &Evidence, report: &GoBinary) -> Value {
         "limitations",
         &[],
     );
-    let unknowns = bounded_messages(
-        unknowns,
+    let bounded_unknowns = bounded_messages(
+        unknown_messages,
         &parent.evidence_id.to_string(),
         "unknowns",
         &[runtime_unknown],
@@ -157,7 +157,7 @@ fn summary(parent: &Evidence, report: &GoBinary) -> Value {
         "architecture": report.architecture,
         "bits": report.bits,
         "byte_order": report.byte_order,
-        "build_info": info.map(summary_build_info),
+        "build_info": build_info.map(summary_build_info),
     });
     if let Some(slice) = &report.selected_slice {
         summary["selected_slice"] = json!(slice);
@@ -173,12 +173,12 @@ fn summary(parent: &Evidence, report: &GoBinary) -> Value {
             "sha256": report.artifact.sha256,
         },
         "source_coverage": {
-            "build_info_available": info.is_some(),
-            "module_parse_complete": info.map(|info| info.module.complete),
+            "build_info_available": build_info.is_some(),
+            "module_parse_complete": build_info.map(|module_info| module_info.module.complete),
             "runtime_dependencies": "unknown",
         },
         "limitations": limitations,
-        "unknowns": unknowns,
+        "unknowns": bounded_unknowns,
         "summary": summary,
         "coverage": complete_coverage(),
     })
@@ -211,11 +211,10 @@ fn dependencies(
     page: &GoBinaryPageRequest<GoDependencyField>,
     paths: Option<&[String]>,
 ) -> Value {
-    let rows = report
-        .build_info
-        .as_ref()
-        .map(|info| info.module.dependencies.as_slice())
-        .unwrap_or_default();
+    let rows = match report.build_info.as_ref() {
+        Some(build_info) => build_info.module.dependencies.as_slice(),
+        None => &[],
+    };
     let indices = page
         .indices
         .as_deref()
@@ -255,11 +254,10 @@ fn settings(
     page: &GoBinaryPageRequest<GoSettingField>,
     keys: Option<&[String]>,
 ) -> Value {
-    let rows = report
-        .build_info
-        .as_ref()
-        .map(|info| info.module.settings.as_slice())
-        .unwrap_or_default();
+    let rows = match report.build_info.as_ref() {
+        Some(build_info) => build_info.module.settings.as_slice(),
+        None => &[],
+    };
     let indices = page
         .indices
         .as_deref()
@@ -332,7 +330,7 @@ fn setting_value(
 }
 
 fn wants<T: Ord>(fields: Option<&BTreeSet<T>>, field: T) -> bool {
-    fields.is_none_or(|fields| fields.contains(&field))
+    fields.is_none_or(|available_fields| available_fields.contains(&field))
 }
 
 fn select_rows<T, F: Copy>(
@@ -357,14 +355,14 @@ fn select_rows<T, F: Copy>(
 
 fn dependency_view(
     page: &GoBinaryPageRequest<GoDependencyField>,
-    paths: Option<&[String]>,
+    path_filters: Option<&[String]>,
 ) -> Value {
     let mut view = json!({"kind": "go", "collection": "dependencies", "offset": page.offset, "limit": page.limit});
     if let Some(indices) = &page.indices {
         view["indices"] = json!(indices);
     }
-    if let Some(paths) = paths {
-        view["paths"] = json!(paths);
+    if let Some(selected_paths) = path_filters {
+        view["paths"] = json!(selected_paths);
     }
     if let Some(fields) = &page.fields {
         view["fields"] = json!(fields);
@@ -372,14 +370,17 @@ fn dependency_view(
     view
 }
 
-fn setting_view(page: &GoBinaryPageRequest<GoSettingField>, keys: Option<&[String]>) -> Value {
+fn setting_view(
+    page: &GoBinaryPageRequest<GoSettingField>,
+    key_filters: Option<&[String]>,
+) -> Value {
     let mut view =
         json!({"kind": "go", "collection": "settings", "offset": page.offset, "limit": page.limit});
     if let Some(indices) = &page.indices {
         view["indices"] = json!(indices);
     }
-    if let Some(keys) = keys {
-        view["keys"] = json!(keys);
+    if let Some(selected_keys) = key_filters {
+        view["keys"] = json!(selected_keys);
     }
     if let Some(fields) = &page.fields {
         view["fields"] = json!(fields);
@@ -395,8 +396,7 @@ fn page_result(
     rows: Vec<Value>,
     coverage: Value,
 ) -> Value {
-    let shared = shared_fields(parent, report);
-    let mut result = shared.as_object().cloned().unwrap_or_default();
+    let mut result = shared_fields(parent, report);
     result.insert("kind".to_owned(), json!("go"));
     result.insert("view".to_owned(), view);
     result.insert(
@@ -407,25 +407,25 @@ fn page_result(
     Value::Object(result)
 }
 
-fn shared_fields(parent: &Evidence, report: &GoBinary) -> Value {
-    let info = report.build_info.as_ref();
+fn shared_fields(parent: &Evidence, report: &GoBinary) -> Map<String, Value> {
+    let build_info = report.build_info.as_ref();
     let mut unknowns = vec![
         "Embedded build records do not establish complete runtime dependencies or target behavior."
             .to_owned(),
     ];
-    match info {
+    match build_info {
         None => unknowns.push(
             "Build information is unavailable; language and dependencies remain unknown."
                 .to_owned(),
         ),
-        Some(info) => {
-            if !info.module.complete {
+        Some(module_info) => {
+            if !module_info.module.complete {
                 unknowns.push(
                     "Some module records were not parsed; consult the complete parent Evidence for original lines and bytes."
                         .to_owned(),
                 );
             }
-            if info.module.main.is_none() {
+            if module_info.module.main.is_none() {
                 unknowns.push(
                     "No main module was decoded; embedded dependency coverage remains unknown."
                         .to_owned(),
@@ -433,32 +433,55 @@ fn shared_fields(parent: &Evidence, report: &GoBinary) -> Value {
             }
         }
     }
-    json!({
-        "parent_evidence_id": parent.evidence_id.to_string(),
-        "parent_operation": "inspect_go_binary",
-        "parent_digest": parent.evidence_id.digest().to_string(),
-        "artifact": {
+
+    let mut fields = Map::new();
+    fields.insert(
+        "parent_evidence_id".to_owned(),
+        json!(parent.evidence_id.to_string()),
+    );
+    fields.insert("parent_operation".to_owned(), json!("inspect_go_binary"));
+    fields.insert(
+        "parent_digest".to_owned(),
+        json!(parent.evidence_id.digest().to_string()),
+    );
+    fields.insert(
+        "artifact".to_owned(),
+        json!({
             "path": report.artifact.path,
             "sha256": report.artifact.sha256,
-        },
-        "source_coverage": {
-            "build_info_available": info.is_some(),
-            "module_parse_complete": info.map(|info| info.module.complete),
+        }),
+    );
+    fields.insert(
+        "source_coverage".to_owned(),
+        json!({
+            "build_info_available": build_info.is_some(),
+            "module_parse_complete": build_info.map(|module_info| module_info.module.complete),
             "runtime_dependencies": "unknown",
-        },
-        "limitations": bounded_messages(
-            parent.limitations.iter().chain(report.limitations.iter()).cloned(),
+        }),
+    );
+    fields.insert(
+        "limitations".to_owned(),
+        json!(bounded_messages(
+            parent
+                .limitations
+                .iter()
+                .chain(report.limitations.iter())
+                .cloned(),
             &parent.evidence_id.to_string(),
             "limitations",
             &[],
-        ),
-        "unknowns": bounded_messages(
+        )),
+    );
+    fields.insert(
+        "unknowns".to_owned(),
+        json!(bounded_messages(
             unknowns,
             &parent.evidence_id.to_string(),
             "unknowns",
             &["Embedded build records do not establish complete runtime dependencies or target behavior."],
-        ),
-    })
+        )),
+    );
+    fields
 }
 
 fn complete_coverage() -> Value {

@@ -726,12 +726,14 @@ static ORDINAL_NAME_TABLES: &[(&str, &[(u16, &str)])] = &[
 /// The pefile ordinal name for `ordinal` in the lowercase DLL file name `dll`
 /// (including its `.dll` extension), when pefile's table records one.
 pub(super) fn ordinal_name(dll: &str, ordinal: u16) -> Option<&'static str> {
-    let table = ORDINAL_NAME_TABLES
-        .binary_search_by(|(name, _)| (*name).cmp(dll))
-        .ok()?;
+    let table = match ORDINAL_NAME_TABLES.binary_search_by(|(name, _)| (*name).cmp(dll)) {
+        Ok(table_index) => table_index,
+        Err(_) => return None,
+    };
     let rows = ORDINAL_NAME_TABLES.get(table)?.1;
-    let row = rows
-        .binary_search_by(|(row_ordinal, _)| row_ordinal.cmp(&ordinal))
-        .ok()?;
+    let row = match rows.binary_search_by(|(row_ordinal, _)| row_ordinal.cmp(&ordinal)) {
+        Ok(row_index) => row_index,
+        Err(_) => return None,
+    };
     rows.get(row).map(|(_, name)| *name)
 }

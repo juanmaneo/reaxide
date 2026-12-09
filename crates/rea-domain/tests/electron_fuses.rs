@@ -153,10 +153,10 @@ fn missing_sentinel_does_not_imply_disabled_fuses() {
 
 #[test]
 fn strict_input_preserves_the_selected_path_and_rejects_unknown_members() {
-    let raw = serde_json::json!({"path": "/tmp/electron", "extra": true});
-    assert!(InspectElectronFusesInput::parse(Some(&raw)).is_err());
-    let raw = serde_json::json!({"path": "/tmp/electron"});
-    let input = InspectElectronFusesInput::parse(Some(&raw)).unwrap();
+    let invalid_input = serde_json::json!({"path": "/tmp/electron", "extra": true});
+    assert!(InspectElectronFusesInput::parse(Some(&invalid_input)).is_err());
+    let valid_input = serde_json::json!({"path": "/tmp/electron"});
+    let input = InspectElectronFusesInput::parse(Some(&valid_input)).unwrap();
     assert_eq!(input.path, "/tmp/electron");
 }
 

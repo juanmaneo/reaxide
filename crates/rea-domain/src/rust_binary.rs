@@ -71,21 +71,28 @@ impl InspectRustBinaryInput {
     pub fn parse(raw: Option<&Value>) -> Result<Self, Vec<InputIssue>> {
         let mut object = InputObject::new(raw)?;
         let path = object.local_path("path");
-        let architecture = object.optional_string("architecture");
-        let architecture = architecture.and_then(|value| {
-            value.map_or(Some(None), |value| {
-                RustBinaryArchitecture::parse(&value).map(Some).or_else(|| {
-                    object.push_issue(
-                        InputIssue::new(["architecture"], InputIssueReason::InvalidValue)
-                            .with_expected(serde_json::json!(["x86", "x86_64", "arm", "arm64"])),
-                    );
-                    None
-                })
+        let architecture_value = object.optional_string("architecture");
+        let parsed_architecture = architecture_value.and_then(|optional_value| {
+            optional_value.map_or(Some(None), |architecture_name| {
+                RustBinaryArchitecture::parse(&architecture_name)
+                    .map(Some)
+                    .or_else(|| {
+                        object.push_issue(
+                            InputIssue::new(["architecture"], InputIssueReason::InvalidValue)
+                                .with_expected(serde_json::json!([
+                                    "x86", "x86_64", "arm", "arm64"
+                                ])),
+                        );
+                        None
+                    })
             })
         });
         object.finish()?;
-        match (path, architecture) {
-            (Some(path), Some(architecture)) => Ok(Self { path, architecture }),
+        match (path, parsed_architecture) {
+            (Some(admitted_path), Some(admitted_architecture)) => Ok(Self {
+                path: admitted_path,
+                architecture: admitted_architecture,
+            }),
             _ => Err(Vec::new()),
         }
     }
@@ -376,16 +383,16 @@ pub fn cyclic_dependency_indices(packages: &[RustPackage]) -> Vec<usize> {
         visited[start] = true;
         let mut stack = vec![(start, 0_usize)];
         while let Some((node, next_edge)) = stack.last_mut() {
-            let target = packages[*node].dependencies.get(*next_edge).copied();
-            if let Some(target) = target {
+            let dependency_target = packages[*node].dependencies.get(*next_edge).copied();
+            if let Some(target_index) = dependency_target {
                 *next_edge += 1;
-                if target < count && !visited[target] {
-                    visited[target] = true;
-                    stack.push((target, 0));
+                if target_index < count && !visited[target_index] {
+                    visited[target_index] = true;
+                    stack.push((target_index, 0));
                 }
             } else {
-                let (node, _) = stack.pop().unwrap_or((0, 0));
-                order.push(node);
+                let (finished_node, _) = stack.pop().unwrap_or((0, 0));
+                order.push(finished_node);
             }
         }
     }

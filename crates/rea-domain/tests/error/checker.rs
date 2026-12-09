@@ -78,53 +78,81 @@ pub fn assert_matches(actual: &Value, expected: &Value) {
     }
 }
 
-fn matches(actual: &Value, expected: &Value, at: &str) -> Result<(), String> {
-    match (actual, expected) {
-        (Value::Object(actual), Value::Object(expected)) => {
-            for (key, expected) in expected {
-                let member = actual
+fn matches(actual_value: &Value, expected_value: &Value, at: &str) -> Result<(), String> {
+    match (actual_value, expected_value) {
+        (Value::Object(actual_members), Value::Object(expected_members)) => {
+            for (key, expected_member) in expected_members {
+                let member = actual_members
                     .get(key)
                     .ok_or_else(|| format!("{at}.{key} is missing"))?;
-                matches(member, expected, &format!("{at}.{key}"))?;
+                matches(member, expected_member, &format!("{at}.{key}"))?;
             }
             Ok(())
         }
-        (Value::Array(actual), Value::Array(expected)) => {
-            if actual.len() != expected.len() {
+        (Value::Array(actual_items), Value::Array(expected_items)) => {
+            if actual_items.len() != expected_items.len() {
                 return Err(format!(
                     "{at} has {} items, expected {}",
-                    actual.len(),
-                    expected.len()
+                    actual_items.len(),
+                    expected_items.len()
                 ));
             }
-            for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
-                matches(actual, expected, &format!("{at}[{index}]"))?;
+            for (index, (actual_item, expected_item)) in
+                actual_items.iter().zip(expected_items).enumerate()
+            {
+                matches(actual_item, expected_item, &format!("{at}[{index}]"))?;
             }
             Ok(())
         }
-        _ if actual == expected => Ok(()),
-        _ => Err(format!("{at} is {actual}, expected {expected}")),
+        _ if actual_value == expected_value => Ok(()),
+        _ => Err(format!("{at} is {actual_value}, expected {expected_value}")),
     }
 }
 
-fn check(schema: &Value, value: &Value, at: &str) -> Result<(), String> {
-    let Value::Object(schema) = schema else {
+fn check(schema_value: &Value, value: &Value, at: &str) -> Result<(), String> {
+    let Value::Object(schema_members) = schema_value else {
         panic!("schema at {at} is not an object");
     };
-    for (keyword, argument) in schema {
+    for (keyword, argument) in schema_members {
         match keyword.as_str() {
             "$schema" | "properties" | "additionalProperties" => {}
             "oneOf" => {
-                let passing = branches(argument)
-                    .filter(|branch| check(branch, value, at).is_ok())
-                    .count();
+                let mut passing = 0;
+                let mut branch_errors = Vec::new();
+                for branch in branches(argument) {
+                    match check(branch, value, at) {
+                        Ok(()) => passing += 1,
+                        Err(error) => branch_errors.push(error),
+                    }
+                }
                 if passing != 1 {
-                    return Err(format!("{at} matches {passing} oneOf branches"));
+                    let details = if branch_errors.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {}", branch_errors.join("; "))
+                    };
+                    return Err(format!("{at} matches {passing} oneOf branches{details}"));
                 }
             }
             "anyOf" => {
-                if !branches(argument).any(|branch| check(branch, value, at).is_ok()) {
-                    return Err(format!("{at} matches no anyOf branch"));
+                let mut branch_errors = Vec::new();
+                let mut matched = false;
+                for branch in branches(argument) {
+                    match check(branch, value, at) {
+                        Ok(()) => {
+                            matched = true;
+                            break;
+                        }
+                        Err(error) => branch_errors.push(error),
+                    }
+                }
+                if !matched {
+                    let details = if branch_errors.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {}", branch_errors.join("; "))
+                    };
+                    return Err(format!("{at} matches no anyOf branch{details}"));
                 }
             }
             "const" => {
@@ -151,10 +179,10 @@ fn check(schema: &Value, value: &Value, at: &str) -> Result<(), String> {
             }
             "required" => {
                 if let Value::Object(members) = value {
-                    for name in branches(argument) {
-                        let name = name.as_str().expect("required name");
-                        if !members.contains_key(name) {
-                            return Err(format!("{at}.{name} is required"));
+                    for required in branches(argument) {
+                        let required_name = required.as_str().expect("required name");
+                        if !members.contains_key(required_name) {
+                            return Err(format!("{at}.{required_name} is required"));
                         }
                     }
                 }
@@ -172,10 +200,14 @@ fn check(schema: &Value, value: &Value, at: &str) -> Result<(), String> {
             }
             "minLength" => {
                 let minimum = argument.as_u64().expect("minLength");
-                if let Value::String(text) = value
-                    && (text.chars().count() as u64) < minimum
-                {
-                    return Err(format!("{at} is shorter than {minimum}"));
+                if let Value::String(text) = value {
+                    let is_shorter = match u64::try_from(text.chars().count()) {
+                        Ok(text_length) => text_length < minimum,
+                        Err(_length_exceeds_u64) => false,
+                    };
+                    if is_shorter {
+                        return Err(format!("{at} is shorter than {minimum}"));
+                    }
                 }
             }
             "exclusiveMinimum" => {
@@ -206,7 +238,7 @@ fn check(schema: &Value, value: &Value, at: &str) -> Result<(), String> {
         }
     }
     if let Value::Object(members) = value {
-        check_members(schema, members, at)?;
+        check_members(schema_members, members, at)?;
     }
     Ok(())
 }
@@ -216,10 +248,10 @@ fn check_members(
     members: &Map<String, Value>,
     at: &str,
 ) -> Result<(), String> {
-    let properties = schema.get("properties").and_then(Value::as_object);
+    let known_properties = schema.get("properties").and_then(Value::as_object);
     for (name, member) in members {
         let path = format!("{at}.{name}");
-        match properties.and_then(|properties| properties.get(name)) {
+        match known_properties.and_then(|object_properties| object_properties.get(name)) {
             Some(property) => check(property, member, &path)?,
             None => match schema.get("additionalProperties") {
                 None => {}
@@ -253,11 +285,17 @@ fn has_type(value: &Value, name: &str) -> bool {
 
 /// Only the `^[a-f0-9]{N}$` patterns the schema uses are supported.
 fn matches_hex_pattern(pattern: &str, text: &str) -> bool {
-    let length: usize = pattern
+    let length_text = match pattern
         .strip_prefix("^[a-f0-9]{")
         .and_then(|rest| rest.strip_suffix("}$"))
-        .and_then(|length| length.parse().ok())
-        .unwrap_or_else(|| panic!("unsupported pattern {pattern}"));
+    {
+        Some(length_text) => length_text,
+        None => panic!("unsupported pattern {pattern}"),
+    };
+    let length = match length_text.parse::<usize>() {
+        Ok(length) => length,
+        Err(error) => panic!("unsupported pattern {pattern}: {error}"),
+    };
     text.len() == length
         && text
             .bytes()

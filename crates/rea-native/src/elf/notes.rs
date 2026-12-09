@@ -72,12 +72,12 @@ fn uint(value: u64) -> Result<u32, ElfNotesFailure> {
     u32::try_from(value).map_err(|_| unsafe_integer())
 }
 
-fn as_u64(value: usize) -> u64 {
-    u64::try_from(value).unwrap_or(u64::MAX)
+fn exact_u64(value: usize) -> Result<u64, ElfNotesFailure> {
+    u64::try_from(value).map_err(|_| unsafe_integer())
 }
 
-fn as_usize(value: u64) -> usize {
-    usize::try_from(value).unwrap_or(usize::MAX)
+fn exact_usize(value: u64) -> Result<usize, ElfNotesFailure> {
+    usize::try_from(value).map_err(|_| unsafe_integer())
 }
 
 /// ELF note padding follows binutils: only a declared alignment of 8 uses 8.
@@ -109,12 +109,15 @@ impl<'a> ElfReader<'a> {
                 "ELF range {offset} + {length} leaves the artifact."
             ))
         };
-        let available = as_u64(self.bytes.len());
+        let available = exact_u64(self.bytes.len())?;
         if length > available || offset > available - length {
             return Err(leaves());
         }
+        let end_offset_u64 = offset.checked_add(length).ok_or_else(leaves)?;
+        let start_host_usize = exact_usize(offset)?;
+        let end_host_usize = exact_usize(end_offset_u64)?;
         self.bytes
-            .get(as_usize(offset)..as_usize(offset + length))
+            .get(start_host_usize..end_host_usize)
             .ok_or_else(leaves)
     }
 
@@ -199,7 +202,14 @@ pub(crate) fn parse_note_stream<'a>(
             .position(|&byte| byte == 0)
             .and_then(|end| name_bytes.get(..end))
             .unwrap_or(name_bytes);
-        text.charge_text(as_u64(owner.len()) + u64::from(namesz) * 2)?;
+        let owner_text_bytes = exact_u64(owner.len())?;
+        let name_text_bytes = u64::from(namesz)
+            .checked_mul(2)
+            .ok_or_else(unsafe_integer)?;
+        let total_text_bytes = owner_text_bytes
+            .checked_add(name_text_bytes)
+            .ok_or_else(unsafe_integer)?;
+        text.charge_text(total_text_bytes)?;
         notes.push(ParsedNote {
             offset: header,
             bytes: next - at,
@@ -210,7 +220,7 @@ pub(crate) fn parse_note_stream<'a>(
             name_bytes,
             descriptor: Descriptor {
                 bytes: descriptor,
-                offset: as_usize(descriptor_offset),
+                offset: exact_usize(descriptor_offset)?,
             },
         });
         at = next;
@@ -260,7 +270,7 @@ fn to_entry(
     let sha256 = match text.hashes.get(&descriptor.range()) {
         Some(&digest) => digest,
         None => {
-            text.charge(as_u64(descriptor.bytes.len()), Counter::Hashed)?;
+            text.charge(exact_u64(descriptor.bytes.len())?, Counter::Hashed)?;
             let digest = Sha256Digest::of(descriptor.bytes);
             text.hashes.insert(descriptor.range(), digest);
             digest
@@ -308,7 +318,7 @@ fn to_entry(
         owner_bytes_hex: HexBytes(note.name_bytes.to_vec()),
         descriptor: ElfNoteDescriptor {
             location: ElfFileRange {
-                offset: uint(as_u64(descriptor.offset))?,
+                offset: uint(exact_u64(descriptor.offset)?)?,
                 bytes: note.descsz,
             },
             bytes: note.descsz,
@@ -326,12 +336,13 @@ fn section_name(
     offset: u32,
     text: &mut TextBudget,
 ) -> Result<(Option<String>, Option<&'static str>), ElfNotesFailure> {
-    let window = as_usize(text.remaining_text().saturating_add(1));
-    let observed = observe_string_table_entry(table, as_usize(u64::from(offset)), window);
+    let window = exact_usize(text.remaining_text().saturating_add(1))?;
+    let name_offset = exact_usize(u64::from(offset))?;
+    let observed = observe_string_table_entry(table, name_offset, window);
     if observed == StringTableEntry::Outside {
         return Ok((None, Some(NAME_OUTSIDE_LIMITATION)));
     }
-    text.charge_text(as_u64(observed.content_bytes()))?;
+    text.charge_text(exact_u64(observed.content_bytes())?)?;
     Ok(match observed {
         StringTableEntry::Terminated(name) => (Some(latin1(name)), None),
         _ => (None, Some(NAME_UNTERMINATED_LIMITATION)),
@@ -367,7 +378,7 @@ impl Report {
             alignment: uint(alignment)?,
         });
         for note in notes {
-            let entry_index = uint(as_u64(self.entries.len()))?;
+            let entry_index = uint(exact_u64(self.entries.len())?)?;
             let entry = to_entry(note, kind, table_index, entry_index, &self.image, text)?;
             self.entries.push(entry);
         }
@@ -386,7 +397,7 @@ pub fn parse_elf_notes(
     artifact: InspectedArtifact,
     input: &InspectElfNotesInput,
 ) -> Result<ElfNotes, ElfNotesFailure> {
-    let length = as_u64(bytes.len());
+    let length = exact_u64(bytes.len())?;
     if length > MAX_INSPECT_ELF_NOTE_FILE_BYTES {
         return Err(ElfNotesFailure::Limit {
             boundary: ElfNotesLimitBoundary::FileSize,
@@ -473,11 +484,16 @@ pub fn parse_elf_notes(
                     "ELF section names are unavailable because compression type {compression_type} is unsupported."
                 ));
             }
-            Ok(SectionNameTable::Available { bytes, compressed }) => {
+            Ok(SectionNameTable::Available {
+                bytes: decoded_names,
+                compressed,
+            }) => {
                 if compressed {
-                    text.limit = length + as_u64(bytes.len());
+                    text.limit = length
+                        .checked_add(exact_u64(decoded_names.len())?)
+                        .ok_or_else(unsafe_integer)?;
                 }
-                names = Some(bytes);
+                names = Some(decoded_names);
             }
         }
     } else if shnum != 0 {
@@ -556,11 +572,11 @@ pub fn parse_elf_notes(
             }
             admit_safe(&[section.alignment])?;
             let alignment = note_alignment(section.alignment);
-            let (name, limitation) = match &names {
+            let (name, name_limitation) = match &names {
                 Some(table) => section_name(table, section.name_offset, &mut text)?,
                 None => (None, None),
             };
-            if let Some(limitation) = limitation
+            if let Some(limitation) = name_limitation
                 && !name_limitations.iter().any(|known| known == limitation)
             {
                 name_limitations.push(limitation.to_owned());
@@ -612,7 +628,7 @@ pub fn parse_elf_notes(
         type_name: ElfObjectTypeName::from_e_type(u32::from(header.object_type)),
         coverage: ElfNotesCoverage {
             status: ElfNotesCoverageStatus::Complete,
-            examined_tables: uint(as_u64(report.tables.len()))?,
+            examined_tables: uint(exact_u64(report.tables.len())?)?,
             examined_entries: uint(entry_budget.examined)?,
         },
         tables: report.tables,

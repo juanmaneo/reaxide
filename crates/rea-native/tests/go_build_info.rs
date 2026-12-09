@@ -13,7 +13,7 @@ const MODULE_START: &[u8; 16] = &[
 const MODULE_END: &[u8; 16] = &[
     0xf9, 0x32, 0x43, 0x31, 0x86, 0x18, 0x20, 0x72, 0x00, 0x82, 0x42, 0x10, 0x41, 0x16, 0xd8, 0xf2,
 ];
-const MODULE_TEXT: &[u8] = b"path\texample.com/demo\nmod\texample.com/demo\t(devel)\t\n";
+const MODULE_TEXT: &str = "path\texample.com/demo\nmod\texample.com/demo\t(devel)\t\n";
 
 fn sectionless_elf(header_offset: usize) -> Vec<u8> {
     let mut bytes = vec![0_u8; 4096];
@@ -30,7 +30,8 @@ fn sectionless_elf(header_offset: usize) -> Vec<u8> {
     put64(&mut bytes, 72, 0);
     put64(&mut bytes, 80, BASE_ADDRESS);
     put64(&mut bytes, 88, BASE_ADDRESS);
-    let file_size = bytes.len() as u64;
+    let file_size =
+        u64::try_from(bytes.len()).expect("ELF fixture length fits in an ELF64 size field");
     put64(&mut bytes, 96, file_size);
     put64(&mut bytes, 104, file_size);
     put64(&mut bytes, 112, 4096);
@@ -50,7 +51,7 @@ fn write_inline_build_info(bytes: &mut [u8], offset: usize) {
     cursor = write_varint(bytes, cursor, module_length);
     bytes[cursor..cursor + 16].copy_from_slice(MODULE_START);
     cursor += 16;
-    bytes[cursor..cursor + MODULE_TEXT.len()].copy_from_slice(MODULE_TEXT);
+    bytes[cursor..cursor + MODULE_TEXT.len()].copy_from_slice(MODULE_TEXT.as_bytes());
     cursor += MODULE_TEXT.len();
     bytes[cursor..cursor + 16].copy_from_slice(MODULE_END);
 }
@@ -71,50 +72,57 @@ fn write_pointer_build_info_with(
     const MODULE_OFFSET: usize = 704;
     let version = b"go1.26.0";
     let module_length = 32 + MODULE_TEXT.len();
-    let put_pointer = |bytes: &mut [u8], offset, value| {
-        put_word(bytes, offset, pointer_size, value, little_endian);
+    let put_pointer = |target_bytes: &mut [u8], offset, value| {
+        put_word(target_bytes, offset, pointer_size, value, little_endian);
     };
 
-    bytes[header_offset + 14] = pointer_size as u8;
+    bytes[header_offset + 14] =
+        u8::try_from(pointer_size).expect("Go build-info pointer width fits in its byte field");
     bytes[header_offset + 15] = u8::from(!little_endian);
     put_pointer(
         bytes,
         header_offset + 16,
-        BASE_ADDRESS + VERSION_DESCRIPTOR as u64,
+        BASE_ADDRESS
+            + u64::try_from(VERSION_DESCRIPTOR)
+                .expect("Go version descriptor offset fits in ELF64"),
     );
     put_pointer(
         bytes,
         header_offset + 16 + pointer_size,
-        BASE_ADDRESS + MODULE_DESCRIPTOR as u64,
+        BASE_ADDRESS
+            + u64::try_from(MODULE_DESCRIPTOR).expect("Go module descriptor offset fits in ELF64"),
     );
     put_pointer(
         bytes,
         VERSION_DESCRIPTOR,
-        BASE_ADDRESS + VERSION_OFFSET as u64,
+        BASE_ADDRESS + u64::try_from(VERSION_OFFSET).expect("Go version offset fits in ELF64"),
     );
     put_pointer(
         bytes,
         VERSION_DESCRIPTOR + pointer_size,
-        version.len() as u64,
+        u64::try_from(version.len()).expect("Go version length fits in ELF64"),
     );
     put_pointer(
         bytes,
         MODULE_DESCRIPTOR,
-        BASE_ADDRESS + MODULE_OFFSET as u64,
+        BASE_ADDRESS + u64::try_from(MODULE_OFFSET).expect("Go module offset fits in ELF64"),
     );
     put_pointer(
         bytes,
         MODULE_DESCRIPTOR + pointer_size,
-        module_length as u64,
+        u64::try_from(module_length).expect("Go module length fits in ELF64"),
     );
     bytes[VERSION_OFFSET..VERSION_OFFSET + version.len()].copy_from_slice(version);
     bytes[MODULE_OFFSET..MODULE_OFFSET + 16].copy_from_slice(MODULE_START);
-    bytes[MODULE_OFFSET + 16..MODULE_OFFSET + 16 + MODULE_TEXT.len()].copy_from_slice(MODULE_TEXT);
+    bytes[MODULE_OFFSET + 16..MODULE_OFFSET + 16 + MODULE_TEXT.len()]
+        .copy_from_slice(MODULE_TEXT.as_bytes());
     bytes[MODULE_OFFSET + 16 + MODULE_TEXT.len()..MODULE_OFFSET + module_length]
         .copy_from_slice(MODULE_END);
 }
 
 fn sectionless_elf32_big_endian_pointer() -> Vec<u8> {
+    let base_address_32 = u32::try_from(BASE_ADDRESS)
+        .expect("ELF32 fixture base address fits in a 32-bit address field");
     let mut bytes = vec![0_u8; 4096];
     bytes[..16].copy_from_slice(b"\x7fELF\x01\x02\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00");
     put16_order(&mut bytes, 16, 2, false);
@@ -126,8 +134,8 @@ fn sectionless_elf32_big_endian_pointer() -> Vec<u8> {
     put16_order(&mut bytes, 44, 1, false);
     put32_order(&mut bytes, 52, 1, false);
     put32_order(&mut bytes, 56, 0, false);
-    put32_order(&mut bytes, 60, BASE_ADDRESS as u32, false);
-    put32_order(&mut bytes, 64, BASE_ADDRESS as u32, false);
+    put32_order(&mut bytes, 60, base_address_32, false);
+    put32_order(&mut bytes, 64, base_address_32, false);
     put32_order(&mut bytes, 68, 4096, false);
     put32_order(&mut bytes, 72, 4096, false);
     put32_order(&mut bytes, 76, 6, false);
@@ -139,7 +147,7 @@ fn sectionless_elf32_big_endian_pointer() -> Vec<u8> {
 
 fn write_varint(bytes: &mut [u8], offset: usize, value: usize) -> usize {
     assert!(value < 128);
-    bytes[offset] = value as u8;
+    bytes[offset] = u8::try_from(value).expect("test varint value fits in the encoded byte");
     offset + 1
 }
 
@@ -173,7 +181,12 @@ fn put32_order(bytes: &mut [u8], offset: usize, value: u32, little: bool) {
 
 fn put_word(bytes: &mut [u8], offset: usize, width: usize, value: u64, little: bool) {
     match width {
-        4 => put32_order(bytes, offset, value as u32, little),
+        4 => put32_order(
+            bytes,
+            offset,
+            u32::try_from(value).expect("32-bit test pointer value fits in u32"),
+            little,
+        ),
         8 => bytes[offset..offset + 8].copy_from_slice(&if little {
             value.to_le_bytes()
         } else {
@@ -210,10 +223,7 @@ fn reads_sectionless_inline_metadata_from_writable_load_mapping() {
     assert_eq!(info.header_offset, HEADER_OFFSET);
     assert_eq!(info.encoding, GoBuildInfoEncoding::Inline);
     assert_eq!(info.go_version.as_deref(), Some("go1.26.0"));
-    assert_eq!(
-        info.module_text.as_deref(),
-        std::str::from_utf8(MODULE_TEXT).ok()
-    );
+    assert_eq!(info.module_text.as_deref(), Some(MODULE_TEXT));
     assert_eq!(info.module.path.as_deref(), Some("example.com/demo"));
     assert_eq!(
         info.module
@@ -268,7 +278,7 @@ fn rejects_ambiguous_file_aliases_and_zero_fill_overlaps() {
         &mut zero_fill,
         4,
         0,
-        BASE_ADDRESS + HEADER_OFFSET as u64,
+        BASE_ADDRESS + u64::try_from(HEADER_OFFSET).expect("ELF header offset fits in ELF64"),
         0,
         32,
     );
@@ -285,26 +295,32 @@ fn named_build_info_elf(named_offset: usize) -> Vec<u8> {
     }
     let section_headers = bytes.len();
     bytes.resize(section_headers + 4 * 64 + 15, 0);
-    put64(&mut bytes, 40, section_headers as u64);
+    put64(
+        &mut bytes,
+        40,
+        u64::try_from(section_headers).expect("ELF section-header offset fits in ELF64"),
+    );
     put16(&mut bytes, 58, 64);
     put16(&mut bytes, 60, 3);
     put16(&mut bytes, 62, 1);
 
     let string_table = section_headers + 4 * 64;
+    let named_offset_u64 =
+        u64::try_from(named_offset).expect("named build-info offset fits in ELF64");
     put32(&mut bytes, section_headers + 64 + 4, 3);
-    put64(&mut bytes, section_headers + 64 + 24, string_table as u64);
+    put64(
+        &mut bytes,
+        section_headers + 64 + 24,
+        u64::try_from(string_table).expect("ELF string-table offset fits in ELF64"),
+    );
     put64(&mut bytes, section_headers + 64 + 32, 15);
     put64(&mut bytes, section_headers + 64 + 48, 1);
 
     let build_info = section_headers + 2 * 64;
     put32(&mut bytes, build_info, 1);
     put32(&mut bytes, build_info + 4, 1);
-    put64(
-        &mut bytes,
-        build_info + 16,
-        BASE_ADDRESS + named_offset as u64,
-    );
-    put64(&mut bytes, build_info + 24, named_offset as u64);
+    put64(&mut bytes, build_info + 16, BASE_ADDRESS + named_offset_u64);
+    put64(&mut bytes, build_info + 24, named_offset_u64);
     put64(&mut bytes, build_info + 32, 128);
     put64(&mut bytes, build_info + 48, 16);
     bytes[string_table..string_table + 15].copy_from_slice(b"\0.go.buildinfo\0");
@@ -358,7 +374,7 @@ fn validates_named_build_info_section_contracts() {
     put64(
         &mut mismapped,
         build_info + 16,
-        BASE_ADDRESS + HEADER_OFFSET as u64 + 1,
+        BASE_ADDRESS + u64::try_from(HEADER_OFFSET).expect("ELF header offset fits in ELF64") + 1,
     );
     assert!(matches!(
         parse_elf_go_build_info(&mismapped),
@@ -439,7 +455,8 @@ fn reads_32_bit_pointer_metadata_in_a_64_bit_elf_image() {
 fn accepts_a_zero_filled_optional_module_descriptor() {
     let mut bytes = sectionless_elf(HEADER_OFFSET);
     write_pointer_build_info(&mut bytes, HEADER_OFFSET);
-    let file_size = bytes.len() as u64;
+    let file_size =
+        u64::try_from(bytes.len()).expect("ELF fixture length fits in an ELF64 size field");
     put64(&mut bytes, HEADER_OFFSET + 24, BASE_ADDRESS + file_size);
     put64(&mut bytes, 104, file_size + 16);
 

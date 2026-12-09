@@ -98,7 +98,7 @@ fn callback_budget_is_all_or_nothing_and_cancellation_is_checked() {
     let artifact = InspectedArtifact {
         path: input.path.clone(),
         sha256: Sha256Digest::of(b"fixture artifact"),
-        bytes: bytes.len() as u32,
+        bytes: u32::try_from(bytes.len()).expect("fixture artifact size fits u32"),
     };
     assert_eq!(
         parse_pe_load_config(&bytes, artifact, &input, &cancelled),
@@ -233,14 +233,15 @@ const SPEC_FIELDS_64: &[(&str, usize, usize)] = &[
 ];
 
 fn field_sentinel(name: &str, index: usize, width: usize) -> u64 {
+    let index_u64 = u64::try_from(index).expect("fixture field index fits u64");
     if name == "guard_flags" {
         0
     } else if width == 8 {
-        0x0102_0304_0500 + index as u64
+        0x0102_0304_0500 + index_u64
     } else if width == 4 {
-        0x0102_0300 + index as u64
+        0x0102_0300 + index_u64
     } else {
-        0x1200 + index as u64
+        0x1200 + index_u64
     }
 }
 
@@ -282,7 +283,12 @@ fn exposes_spec_fields_exactly_when_the_declared_size_covers_them() {
             for size in [end - 1, end] {
                 let mut bytes = fixture::image(bits);
                 bytes[0x440..0x440 + known_size].fill(0);
-                write_field(&mut bytes, 0x440, 4, size as u64);
+                write_field(
+                    &mut bytes,
+                    0x440,
+                    4,
+                    u64::try_from(size).expect("fixture declared size fits u64"),
+                );
                 for (field_index, &(field_name, field_offset, field_width)) in
                     fields.iter().enumerate()
                 {

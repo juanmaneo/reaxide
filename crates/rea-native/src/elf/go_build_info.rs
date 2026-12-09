@@ -24,7 +24,7 @@ const MODULE_START: &[u8; 16] = &[
 const MODULE_END: &[u8; 16] = &[
     0xf9, 0x32, 0x43, 0x31, 0x86, 0x18, 0x20, 0x72, 0x00, 0x82, 0x42, 0x10, 0x41, 0x16, 0xd8, 0xf2,
 ];
-const MAX_BUILD_INFO_BYTES: usize = 1024 * 1024;
+const MAX_BUILD_INFO_BYTES: u64 = 1024 * 1024;
 const MAX_HEADER_SEARCH_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Resource boundary that refused Go build-info decoding.
@@ -235,7 +235,11 @@ pub(crate) fn parse_go_build_info(
         if !searched.insert(identity) {
             continue;
         }
-        let size = u64::try_from(search.size).unwrap_or(u64::MAX);
+        let size = u64::try_from(search.size).map_err(|_| GoBuildInfoFailure::ResourceLimit {
+            boundary: GoBuildInfoResourceBoundary::Search,
+            message: "Go build-info discovery exceeds the cumulative 256 MiB header-search budget"
+                .to_owned(),
+        })?;
         if size > remaining_search_bytes {
             return Err(GoBuildInfoFailure::ResourceLimit {
                 boundary: GoBuildInfoResourceBoundary::Search,
@@ -249,9 +253,17 @@ pub(crate) fn parse_go_build_info(
         let Some(header) = find_header(bytes, search)? else {
             continue;
         };
+        let relative_offset = header.checked_sub(search.offset).ok_or_else(|| {
+            GoBuildInfoFailure::Malformed("Go header offset precedes its search range".to_owned())
+        })?;
+        let relative_address = u64::try_from(relative_offset).map_err(|_| {
+            GoBuildInfoFailure::Malformed(
+                "Go header relative offset exceeds address precision".to_owned(),
+            )
+        })?;
         let address = search
             .address
-            .checked_add(u64::try_from(header - search.offset).unwrap_or(u64::MAX))
+            .checked_add(relative_address)
             .ok_or_else(|| {
                 GoBuildInfoFailure::Malformed("Go header address overflows".to_owned())
             })?;
@@ -270,14 +282,23 @@ fn find_header(bytes: &[u8], search: SearchRange) -> Result<Option<usize>, GoBui
     let mapping = bytes.get(search.offset..end).ok_or_else(|| {
         GoBuildInfoFailure::Malformed("Go build-info search range is outside the file".to_owned())
     })?;
-    let initial = usize::try_from((16 - (search.address % 16)) % 16).unwrap_or(0);
+    let initial = usize::try_from((16 - (search.address % 16)) % 16).map_err(|_| {
+        GoBuildInfoFailure::Malformed(
+            "Go header alignment offset exceeds host precision".to_owned(),
+        )
+    })?;
     for (relative, candidate) in mapping.windows(MAGIC.len()).enumerate().skip(initial) {
         if candidate != MAGIC {
             continue;
         }
+        let relative_address = u64::try_from(relative).map_err(|_| {
+            GoBuildInfoFailure::Malformed(
+                "Go header relative offset exceeds address precision".to_owned(),
+            )
+        })?;
         let address = search
             .address
-            .checked_add(u64::try_from(relative).unwrap_or(u64::MAX))
+            .checked_add(relative_address)
             .ok_or_else(|| {
                 GoBuildInfoFailure::Malformed("Go header address overflows".to_owned())
             })?;
@@ -376,11 +397,14 @@ fn parse_build_info(
             "Go build-info compiler version is empty".to_owned(),
         ));
     }
+    let max_build_info_bytes = usize::try_from(MAX_BUILD_INFO_BYTES).map_err(|_| {
+        GoBuildInfoFailure::Malformed("Go build-info byte limit exceeds host precision".to_owned())
+    })?;
     if version_extent
         .location
         .bytes
         .checked_add(module_extent.location.bytes)
-        .is_none_or(|total| total > MAX_BUILD_INFO_BYTES)
+        .is_none_or(|total| total > max_build_info_bytes)
     {
         return Err(GoBuildInfoFailure::ResourceLimit {
             boundary: GoBuildInfoResourceBoundary::BuildInfo,
@@ -419,12 +443,20 @@ fn parse_build_info(
         &module_bytes[16..module_bytes.len() - 16]
     };
 
+    let go_version = match std::str::from_utf8(version_bytes) {
+        Ok(version) => Some(version.to_owned()),
+        Err(_) => None,
+    };
+    let module_text = match std::str::from_utf8(module_body) {
+        Ok(text) => Some(text.to_owned()),
+        Err(_) => None,
+    };
     Ok(GoBuildInfo {
         header_offset: header,
         encoding,
-        go_version: std::str::from_utf8(version_bytes).ok().map(str::to_owned),
+        go_version,
         go_version_bytes_base64: encode_go_bytes_base64(version_bytes),
-        module_text: std::str::from_utf8(module_body).ok().map(str::to_owned),
+        module_text,
         module_bytes_base64: encode_go_bytes_base64(module_bytes),
         version_location: version_extent.location,
         module_location: module_extent.location,
@@ -442,6 +474,9 @@ fn inline_data_end(
         GoBuildInfoFailure::Malformed("Go build-info search range overflows".to_owned())
     })?;
     let address = u128::from(header_address);
+    let header_file_offset = u128::try_from(header).map_err(|_| {
+        GoBuildInfoFailure::Malformed("Go header offset exceeds address precision".to_owned())
+    })?;
     for mapping in mappings {
         let Some(delta) = address.checked_sub(mapping.address) else {
             continue;
@@ -452,11 +487,14 @@ fn inline_data_end(
         let Some(file_offset) = u128::from(mapping.offset).checked_add(delta) else {
             continue;
         };
-        if usize::try_from(file_offset).ok() == Some(header) {
+        if file_offset == header_file_offset {
             let mapping_end = u128::from(mapping.offset) + u128::from(mapping.size);
-            if let Ok(mapping_end) = usize::try_from(mapping_end) {
-                end = end.max(mapping_end);
-            }
+            let host_mapping_end = usize::try_from(mapping_end).map_err(|_| {
+                GoBuildInfoFailure::Malformed(
+                    "Go build-info mapping range exceeds host precision".to_owned(),
+                )
+            })?;
+            end = end.max(host_mapping_end);
         }
     }
     Ok(end)
@@ -502,17 +540,18 @@ fn read_pointer_extent(
             GoBuildInfoFailure::Malformed("Go string descriptor is outside the file".to_owned())
         })?;
     let data_address = read_pointer_word(descriptor, 0, pointer_size, endian)?;
-    let length = read_pointer_word(descriptor, pointer_size, pointer_size, endian)?;
-    if length > MAX_BUILD_INFO_BYTES as u64 {
+    let pointer_length = read_pointer_word(descriptor, pointer_size, pointer_size, endian)?;
+    if pointer_length > MAX_BUILD_INFO_BYTES {
         return Err(GoBuildInfoFailure::ResourceLimit {
             boundary: GoBuildInfoResourceBoundary::BuildInfo,
             message: "Go build-info pointer string length exceeds the 1 MiB limit".to_owned(),
         });
     }
-    let length = usize::try_from(length).map_err(|_| GoBuildInfoFailure::ResourceLimit {
-        boundary: GoBuildInfoResourceBoundary::BuildInfo,
-        message: "Go build-info pointer string length does not fit this platform".to_owned(),
-    })?;
+    let length =
+        usize::try_from(pointer_length).map_err(|_| GoBuildInfoFailure::ResourceLimit {
+            boundary: GoBuildInfoResourceBoundary::BuildInfo,
+            message: "Go build-info pointer string length does not fit this platform".to_owned(),
+        })?;
     let offset = if length == 0 && data_address == 0 {
         descriptor_offset
     } else {
@@ -568,7 +607,14 @@ fn is_zero_filled_span(
     size: usize,
 ) -> Result<bool, GoBuildInfoFailure> {
     let start = u128::from(address);
-    let end = start + size as u128;
+    let size_u128 = u128::try_from(size).map_err(|_| {
+        GoBuildInfoFailure::Malformed(
+            "Go build-info span size exceeds address precision".to_owned(),
+        )
+    })?;
+    let end = start.checked_add(size_u128).ok_or_else(|| {
+        GoBuildInfoFailure::Malformed("Go build-info span end overflows".to_owned())
+    })?;
     if !zero_fills
         .iter()
         .any(|zero| start >= zero.address && end <= zero.address + u128::from(zero.size))
@@ -609,7 +655,14 @@ fn mapped_file_offset(
     size: usize,
 ) -> Result<usize, GoBuildInfoFailure> {
     let start = u128::from(address);
-    let end = start + size as u128;
+    let size_u128 = u128::try_from(size).map_err(|_| {
+        GoBuildInfoFailure::Malformed(
+            "Go build-info span size exceeds address precision".to_owned(),
+        )
+    })?;
+    let end = start.checked_add(size_u128).ok_or_else(|| {
+        GoBuildInfoFailure::Malformed("Go build-info span end overflows".to_owned())
+    })?;
     if size == 0 {
         let mut origin = None;
         for mapping in mappings {
@@ -641,6 +694,9 @@ fn mapped_file_offset(
     }
     let mut origin = None;
     let mut spans = Vec::new();
+    let signed_start = i128::try_from(start).map_err(|_| {
+        GoBuildInfoFailure::Malformed("Virtual start exceeds signed mapping precision".to_owned())
+    })?;
     for mapping in mappings {
         let mapping_end = mapping.address + u128::from(mapping.size);
         let overlap_start = start.max(mapping.address);
@@ -648,7 +704,12 @@ fn mapped_file_offset(
         if overlap_start >= overlap_end {
             continue;
         }
-        let candidate_origin = i128::from(mapping.offset) + start as i128 - mapping.address as i128;
+        let signed_mapping_address = i128::try_from(mapping.address).map_err(|_| {
+            GoBuildInfoFailure::Malformed(
+                "Virtual mapping address exceeds signed mapping precision".to_owned(),
+            )
+        })?;
+        let candidate_origin = i128::from(mapping.offset) + signed_start - signed_mapping_address;
         if origin.is_some_and(|found| found != candidate_origin) {
             return Err(GoBuildInfoFailure::Malformed(
                 "Virtual span has ambiguous or noncontiguous file mappings".to_owned(),
@@ -657,7 +718,7 @@ fn mapped_file_offset(
         origin = Some(candidate_origin);
         spans.push((overlap_start, overlap_end));
     }
-    let origin = origin.ok_or_else(|| {
+    let mapping_origin = origin.ok_or_else(|| {
         GoBuildInfoFailure::Malformed(
             "Virtual address or string range is not file mapped".to_owned(),
         )
@@ -686,7 +747,7 @@ fn mapped_file_offset(
             "Virtual address or string range is not file mapped".to_owned(),
         ));
     }
-    usize::try_from(origin).map_err(|_| {
+    usize::try_from(mapping_origin).map_err(|_| {
         GoBuildInfoFailure::Malformed("Mapped file offset is outside the file".to_owned())
     })
 }
@@ -716,7 +777,7 @@ fn read_inline_extent(
         }
         length |= u64::from(byte & 0x7f) << (index * 7);
         if byte & 0x80 == 0 {
-            if length > MAX_BUILD_INFO_BYTES as u64 {
+            if length > MAX_BUILD_INFO_BYTES {
                 return Err(GoBuildInfoFailure::ResourceLimit {
                     boundary: GoBuildInfoResourceBoundary::BuildInfo,
                     message: "Go build-info string length exceeds the 1 MiB limit".to_owned(),

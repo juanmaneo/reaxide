@@ -27,8 +27,8 @@ const PATH: &str = "/artifacts/demo.ko";
 
 fn input(max_entries: Option<u64>) -> InspectKernelModuleInput {
     let mut input = InspectKernelModuleInput::new(PATH);
-    if let Some(max_entries) = max_entries {
-        input.max_entries = max_entries;
+    if let Some(entry_limit) = max_entries {
+        input.max_entries = entry_limit;
     }
     let raw = serde_json::to_value(&input).unwrap();
     assert_eq!(
@@ -264,11 +264,19 @@ fn reports_et_rel_modules_for_every_class_and_byte_order() {
         assert_eq!(signature.status, ModuleSignatureStatus::Present);
         assert_eq!(signature.reason, None);
         let pkcs7 = signature.pkcs7.as_ref().unwrap();
-        assert_eq!(pkcs7.location.bytes as usize, DEFAULT_PKCS7.len());
+        assert_eq!(
+            usize::try_from(pkcs7.location.bytes).expect("fixture signature length fits usize"),
+            DEFAULT_PKCS7.len()
+        );
         assert_eq!(pkcs7.sha256, Sha256Digest::of(DEFAULT_PKCS7));
         let info = signature.info.as_ref().unwrap();
         assert_eq!(
-            (info.algo, info.hash, info.id_type, info.sig_len as usize),
+            (
+                info.algo,
+                info.hash,
+                info.id_type,
+                usize::try_from(info.sig_len).expect("fixture signature length fits usize"),
+            ),
             (0, 0, 2, DEFAULT_PKCS7.len())
         );
     }
@@ -352,7 +360,8 @@ fn closes_versions_when_the_section_size_is_not_a_multiple_of_64() {
         serde_json::json!(64)
     );
     assert_eq!(
-        report.coverage.examined_entries as usize,
+        usize::try_from(report.coverage.examined_entries)
+            .expect("fixture examined-entry count fits usize"),
         report.modinfo.unwrap().entries.len() + report.ksymtab.unwrap().sections.len()
     );
 }
@@ -402,15 +411,15 @@ fn reports_an_inconsistent_signature_length_without_a_pkcs7_range() {
 
 #[test]
 fn withholds_pkcs7_bytes_for_nonzero_signature_parameters_and_a_non_pkcs7_id() {
-    let mut nonzero = [0_u8; 12];
-    nonzero[0] = 1;
-    nonzero[2] = 2;
-    nonzero[8..12].copy_from_slice(&4_u32.to_be_bytes());
-    let mut other_id = [0_u8; 12];
-    other_id[0] = 1;
-    other_id[3] = 2;
-    other_id[2] = 1;
-    other_id[8..12].copy_from_slice(&4_u32.to_be_bytes());
+    let mut nonzero_info = [0_u8; 12];
+    nonzero_info[0] = 1;
+    nonzero_info[2] = 2;
+    nonzero_info[8..12].copy_from_slice(&4_u32.to_be_bytes());
+    let mut other_id_info = [0_u8; 12];
+    other_id_info[0] = 1;
+    other_id_info[3] = 2;
+    other_id_info[2] = 1;
+    other_id_info[8..12].copy_from_slice(&4_u32.to_be_bytes());
     let signed = |info: &[u8]| {
         parse(&module(KernelModuleOptions {
             signature: Part::Bytes([b"abcd", info, MODULE_SIGNATURE_MAGIC].concat()),
@@ -419,21 +428,24 @@ fn withholds_pkcs7_bytes_for_nonzero_signature_parameters_and_a_non_pkcs7_id() {
         .signature
         .unwrap()
     };
-    let nonzero = signed(&nonzero);
-    assert_eq!(nonzero.status, ModuleSignatureStatus::Malformed);
+    let nonzero_signature = signed(&nonzero_info);
+    assert_eq!(nonzero_signature.status, ModuleSignatureStatus::Malformed);
     assert_eq!(
-        nonzero.reason,
+        nonzero_signature.reason,
         Some(SignatureReason::SignatureParametersNonzero)
     );
-    assert_eq!(nonzero.pkcs7, None);
-    let other_id = signed(&other_id);
-    assert_eq!(other_id.status, ModuleSignatureStatus::Unsupported);
+    assert_eq!(nonzero_signature.pkcs7, None);
+    let other_id_signature = signed(&other_id_info);
     assert_eq!(
-        other_id.reason,
+        other_id_signature.status,
+        ModuleSignatureStatus::Unsupported
+    );
+    assert_eq!(
+        other_id_signature.reason,
         Some(SignatureReason::SignatureIdTypeNotPkcs7)
     );
-    assert_eq!(other_id.pkcs7, None);
-    assert_eq!(other_id.info.unwrap().id_type, 1);
+    assert_eq!(other_id_signature.pkcs7, None);
+    assert_eq!(other_id_signature.info.unwrap().id_type, 1);
 }
 
 #[test]
@@ -534,71 +546,80 @@ fn does_not_decode_compressed_nobits_or_out_of_file_metadata_sections() {
 
     let mut compressed = default_module();
     put64le(&mut compressed, modinfo + 8, 0x800);
-    let report = parse(&compressed).modinfo.unwrap();
-    assert_eq!(report.status, KernelModuleSectionStatus::Unsupported);
-    assert!(report.entries.is_empty());
+    let compressed_modinfo = parse(&compressed).modinfo.unwrap();
     assert_eq!(
-        report.reason,
+        compressed_modinfo.status,
+        KernelModuleSectionStatus::Unsupported
+    );
+    assert!(compressed_modinfo.entries.is_empty());
+    assert_eq!(
+        compressed_modinfo.reason,
         Some(ModinfoSectionReason::ModinfoSectionCompressed)
     );
 
     let mut nobits = default_module();
     put32le(&mut nobits, modinfo + 4, 8);
-    let report = parse(&nobits).modinfo.unwrap();
-    assert_eq!(report.status, KernelModuleSectionStatus::Malformed);
-    assert_eq!(report.location, None);
-    assert!(report.entries.is_empty());
+    let nobits_modinfo = parse(&nobits).modinfo.unwrap();
+    assert_eq!(nobits_modinfo.status, KernelModuleSectionStatus::Malformed);
+    assert_eq!(nobits_modinfo.location, None);
+    assert!(nobits_modinfo.entries.is_empty());
     assert_eq!(
-        report.reason,
+        nobits_modinfo.reason,
         Some(ModinfoSectionReason::ModinfoSectionNotFileBacked)
     );
 
     let mut outside = default_module();
     put64le(&mut outside, modinfo + 24, 1_000_000);
-    let report = parse(&outside).modinfo.unwrap();
-    assert_eq!(report.status, KernelModuleSectionStatus::Malformed);
+    let outside_modinfo = parse(&outside).modinfo.unwrap();
+    assert_eq!(outside_modinfo.status, KernelModuleSectionStatus::Malformed);
     assert_eq!(
-        report.reason,
+        outside_modinfo.reason,
         Some(ModinfoSectionReason::ModinfoSectionNotFileBacked)
     );
 
     let mut versions_outside = default_module();
     put64le(&mut versions_outside, versions + 24, 1_000_000);
-    let report = parse(&versions_outside).versions.unwrap();
-    assert_eq!(report.status, KernelModuleSectionStatus::Malformed);
-    assert!(report.entries.is_empty());
+    let outside_versions = parse(&versions_outside).versions.unwrap();
     assert_eq!(
-        report.reason,
+        outside_versions.status,
+        KernelModuleSectionStatus::Malformed
+    );
+    assert!(outside_versions.entries.is_empty());
+    assert_eq!(
+        outside_versions.reason,
         Some(VersionSectionReason::VersionsSectionNotFileBacked)
     );
 
     let mut versions_compressed = default_module();
     put64le(&mut versions_compressed, versions + 8, 0x800);
-    let report = parse(&versions_compressed).versions.unwrap();
-    assert_eq!(report.status, KernelModuleSectionStatus::Unsupported);
-    assert!(report.entries.is_empty());
+    let compressed_versions = parse(&versions_compressed).versions.unwrap();
     assert_eq!(
-        report.reason,
+        compressed_versions.status,
+        KernelModuleSectionStatus::Unsupported
+    );
+    assert!(compressed_versions.entries.is_empty());
+    assert_eq!(
+        compressed_versions.reason,
         Some(VersionSectionReason::VersionsSectionCompressed)
     );
 
     let mut versions_nobits = default_module();
     put32le(&mut versions_nobits, versions + 4, 8);
-    let report = parse(&versions_nobits).versions.unwrap();
-    assert_eq!(report.status, KernelModuleSectionStatus::Malformed);
-    assert_eq!(report.location, None);
-    assert!(report.entries.is_empty());
+    let nobits_versions = parse(&versions_nobits).versions.unwrap();
+    assert_eq!(nobits_versions.status, KernelModuleSectionStatus::Malformed);
+    assert_eq!(nobits_versions.location, None);
+    assert!(nobits_versions.entries.is_empty());
     assert_eq!(
-        report.reason,
+        nobits_versions.reason,
         Some(VersionSectionReason::VersionsSectionNotFileBacked)
     );
 
     let mut module_section = default_module();
     put32le(&mut module_section, this_module + 4, 8);
-    let report = parse(&module_section).this_module.unwrap();
-    assert_eq!(report.status, ThisModuleStatus::Present);
-    assert_eq!(report.location, None);
-    assert_eq!(report.layout, UndecodedLayout::Unknown);
+    let this_module_report = parse(&module_section).this_module.unwrap();
+    assert_eq!(this_module_report.status, ThisModuleStatus::Present);
+    assert_eq!(this_module_report.location, None);
+    assert_eq!(this_module_report.layout, UndecodedLayout::Unknown);
 }
 
 #[test]

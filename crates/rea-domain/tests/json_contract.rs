@@ -91,3 +91,11 @@ fn compact_output_has_no_insignificant_whitespace() {
         "compact output should keep insertion order without whitespace"
     );
 }
+
+#[test]
+fn string_escaping_matches_json_stringify() {
+    let value = Value::String("\0\u{0008}\t\n\u{000c}\r\u{001f}\"\\/\u{2028}\u{2029}é".to_owned());
+    let expected = "\"\\u0000\\b\\t\\n\\f\\r\\u001f\\\"\\\\/\u{2028}\u{2029}é\"";
+    assert_eq!(canonical_text(&value), expected);
+    assert_eq!(to_json_string(&value, JsonLayout::Compact), expected);
+}

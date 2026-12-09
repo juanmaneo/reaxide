@@ -166,17 +166,16 @@ impl DecompileFunctionInput {
         } else {
             match object.optional_string("address") {
                 None => None,
-                Some(Some(value)) => {
-                    if parse_address(&value).is_none() {
+                Some(Some(value)) => match parse_address(&value) {
+                    Ok(_) => Some(value),
+                    Err(AddressParseError::InvalidFormat | AddressParseError::OutOfRange) => {
                         object.push_issue(
                             InputIssue::new(["address"], InputIssueReason::InvalidValue)
                                 .with_message("Expected a decimal or 0x-prefixed hexadecimal address that fits in 64 bits."),
                         );
                         None
-                    } else {
-                        Some(value)
                     }
-                }
+                },
                 Some(None) => {
                     object.push_issue(InputIssue::new(
                         ["address"],
@@ -188,26 +187,43 @@ impl DecompileFunctionInput {
         };
         object.finish()?;
         match (path, address) {
-            (Some(path), Some(address)) => Ok(Self { path, address }),
+            (Some(selected_path), Some(parsed_address)) => Ok(Self {
+                path: selected_path,
+                address: parsed_address,
+            }),
             _ => Err(Vec::new()),
         }
     }
 }
 
-fn parse_address(value: &str) -> Option<u64> {
-    if let Some(hex) = value
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AddressParseError {
+    InvalidFormat,
+    OutOfRange,
+}
+
+fn parse_address(value: &str) -> Result<u64, AddressParseError> {
+    let (digits, radix) = if let Some(hex) = value
         .strip_prefix("0x")
         .or_else(|| value.strip_prefix("0X"))
     {
         if hex.is_empty() || hex.len() > 16 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return None;
+            return Err(AddressParseError::InvalidFormat);
         }
-        u64::from_str_radix(hex, 16).ok()
+        (hex, 16)
     } else if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
-        value.parse::<u64>().ok()
+        (value, 10)
     } else {
-        None
-    }
+        return Err(AddressParseError::InvalidFormat);
+    };
+
+    u64::from_str_radix(digits, radix).map_err(|error| {
+        if error.kind() == &std::num::IntErrorKind::PosOverflow {
+            AddressParseError::OutOfRange
+        } else {
+            AddressParseError::InvalidFormat
+        }
+    })
 }
 
 fn stage_stable_input(
@@ -223,11 +239,11 @@ fn stage_stable_input(
             )),
         )
     })?;
-    let digest = stream_stable_artifact(source_path, signal, |event| match event {
+    let digest_result = stream_stable_artifact(source_path, signal, |event| match event {
         StreamEvent::Admitted(size) => staged.as_file_mut().set_len(size),
         StreamEvent::Bytes(bytes) => staged.as_file_mut().write_all(bytes),
     });
-    let digest = match digest {
+    let digest = match digest_result {
         Ok(digest) => digest,
         Err(StreamFailure::Read(StableReadError::Cancelled)) => {
             return Err(AnalysisError::cancelled(OPERATION));
@@ -276,8 +292,8 @@ fn process_failure(
     let BoundedCommandFailure {
         reason,
         output,
-        cleanup_error,
-        owner,
+        cleanup_error: recorded_cleanup_error,
+        owner: reported_owner,
     } = failure;
     let error = match &reason {
         BoundedCommandFailureReason::Spawn(_) => {
@@ -300,12 +316,12 @@ fn process_failure(
     diagnostics.insert("cleanup_complete".into(), output.cleanup_complete.into());
     diagnostics.insert("stdout_bytes".into(), output.stdout_bytes.into());
     diagnostics.insert("stderr_bytes".into(), output.stderr_bytes.into());
-    if let Some(cleanup_error) = &cleanup_error {
-        diagnostics.insert("cleanup_error".into(), cleanup_error.to_string().into());
+    if let Some(cleanup_detail) = &recorded_cleanup_error {
+        diagnostics.insert("cleanup_error".into(), cleanup_detail.to_string().into());
     }
-    if let Some(owner) = owner {
-        let process_id = owner.id();
-        let mut cleanup_outcome = owner.kill_and_wait(Duration::from_secs(2));
+    if let Some(process_owner) = reported_owner {
+        let process_id = process_owner.id();
+        let mut cleanup_outcome = process_owner.kill_and_wait(Duration::from_secs(2));
         let mut cleanup_attempts = 0_u64;
         loop {
             match cleanup_outcome {
@@ -324,25 +340,34 @@ fn process_failure(
         diagnostics.insert("cleanup_retry_attempts".into(), cleanup_attempts.into());
     }
 
-    let mut error = error
+    let mut annotated_error = error
         .with_diagnostics(diagnostics)
         .with_captured_output(captured_output(&output));
     if !output.cleanup_complete {
         // Keep the staged input available while process or reader cleanup is unconfirmed.
-        let retained_path = match staged.keep() {
-            Ok((_, path)) => Some(path),
-            Err(_) => None,
-        };
         let mut resources = vec!["Kuna process or output-reader cleanup".to_owned()];
-        if let Some(path) = retained_path {
-            resources.push(format!("staged Kuna input {}", path.display()));
+        match staged.keep() {
+            Ok((_, path)) => resources.push(format!("staged Kuna input {}", path.display())),
+            Err(retention_error) => {
+                let retention_failure = AnalysisError::artifact_operation(
+                    OPERATION,
+                    ArtifactOperationReason::Io,
+                    Some(format!(
+                        "could not retain the private Kuna input snapshot: {retention_error}"
+                    )),
+                );
+                annotated_error.retain_secondary_failure(retention_failure, None);
+                resources.push(format!(
+                    "staged Kuna input retention failed: {retention_error}"
+                ));
+            }
         }
-        error = error.with_cleanup(rea_domain::error::CleanupObservation::new(
+        annotated_error = annotated_error.with_cleanup(rea_domain::error::CleanupObservation::new(
             "Kuna process cleanup could not be confirmed.",
             resources,
         ));
     }
-    error
+    annotated_error
 }
 
 fn nonzero_exit(output: BoundedCommandOutput) -> AnalysisError {
