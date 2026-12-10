@@ -287,10 +287,46 @@ fn tools_list_advertises_all_tools_with_derived_annotations() {
         view_tool["inputSchema"]["properties"]["source"]["properties"]["kind"]["enum"],
         json!(["retained-evidence"])
     );
+    let view_schema = view_tool["inputSchema"]["properties"]["view"].clone();
     assert_eq!(
-        view_tool["inputSchema"]["properties"]["view"],
-        rea_domain::native_exports_view::NativeExportsView::schema()
+        view_schema["anyOf"][0],
+        rea_domain::native_exports_view::NativeExportsView::schema()["anyOf"][0]
     );
+    assert_eq!(
+        view_schema["anyOf"][1],
+        rea_domain::native_exports_view::NativeExportsView::schema()["anyOf"][1]
+    );
+    assert_eq!(
+        view_schema["anyOf"][2],
+        rea_domain::native_exports_view::NativeExportsView::schema()["anyOf"][2]
+    );
+
+    let beam_variants: Vec<&Value> = view_schema["anyOf"]
+        .as_array()
+        .expect("view schema should have variants")
+        .iter()
+        .filter(|variant| variant["properties"]["kind"]["const"] == "beam")
+        .collect();
+    assert_eq!(
+        beam_variants.len(),
+        5,
+        "all BEAM collections should be advertised"
+    );
+    for collection in ["atoms", "exports", "imports", "lambdas", "chunks"] {
+        let variant = beam_variants
+            .iter()
+            .find(|variant| variant["properties"]["collection"]["const"] == collection)
+            .expect("BEAM collection should be advertised");
+        assert_eq!(
+            variant["additionalProperties"], false,
+            "BEAM selectors should be strict"
+        );
+        assert_eq!(
+            variant["properties"]["modules"].is_object(),
+            collection == "imports",
+            "module filters are limited to imports"
+        );
+    }
 
     let list_strings = tools
         .iter()
@@ -384,6 +420,30 @@ fn tools_list_advertises_all_tools_with_derived_annotations() {
 
     let erlang_beam = find_tool("inspect_erlang_beam");
     assert_eq!(erlang_beam["title"], "Inspect Erlang Beam");
+    let beam_schema = &erlang_beam["inputSchema"];
+    let variants = beam_schema["properties"]["view"]["anyOf"]
+        .as_array()
+        .expect("initial view variants should be advertised");
+    assert_eq!(
+        variants.len(),
+        5,
+        "only BEAM table selectors should be advertised"
+    );
+    assert!(
+        variants
+            .iter()
+            .all(|variant| variant["properties"]["kind"]["const"] == "beam"),
+        "initial selectors must be BEAM tables"
+    );
+    assert_eq!(
+        beam_schema["allOf"][0]["then"]["properties"]["detail"]["const"], "summary",
+        "a view requires summary detail"
+    );
+    assert_eq!(
+        beam_schema["allOf"][0]["then"]["required"],
+        json!(["detail"]),
+        "a view must explicitly request summary detail"
+    );
 
     let pe_imports = find_tool("inspect_pe_imports");
     assert_eq!(pe_imports["title"], "Inspect Pe Imports");
@@ -849,6 +909,7 @@ fn tools_list_advertises_byte_entropy_and_beam_members_with_their_admitted_range
     assert_eq!(beam["max_chunks"]["default"], 64);
     assert_eq!(beam["max_atoms"]["maximum"], 65_536);
     assert_eq!(beam["max_atoms"]["default"], 4096);
+    assert_eq!(beam["detail"]["enum"], json!(["complete", "summary"]));
 }
 
 #[test]
@@ -1116,11 +1177,6 @@ fn tools_call_bounds_retained_byte_entropy_parents_before_inspection() {
 #[test]
 fn tools_call_refuses_summary_detail_for_workflows_without_retention() {
     let (_dir, path) = write_fixture("program");
-    let beam = exchange_one(call(
-        13,
-        "inspect_erlang_beam",
-        json!({"path": path.to_str().unwrap(), "detail": "summary"}),
-    ));
     let pe_imports = exchange_one(call(
         15,
         "inspect_pe_imports",
@@ -1138,7 +1194,6 @@ fn tools_call_refuses_summary_detail_for_workflows_without_retention() {
     ));
 
     for (response, operation) in [
-        (&beam, "inspect_erlang_beam"),
         (&pe_imports, "inspect_pe_imports"),
         (&pe_load_config, "inspect_pe_load_config"),
         (&rust_binary, "inspect_rust_binary"),
@@ -1247,6 +1302,186 @@ fn tools_call_decodes_an_erlang_beam_module_inline() {
     assert_eq!(structured["normalized_result"]["atom_encoding"], "utf8");
     let evidence: Evidence = serde_json::from_value(structured.clone()).unwrap();
     evidence.verify().unwrap();
+}
+
+#[test]
+fn beam_summary_retains_parent_for_table_views() {
+    let directory = tempfile::tempdir().expect("temporary directory should be created");
+    let path = directory.path().join("app.beam");
+    std::fs::write(&path, beam_fixture::erlang_beam_fixture("mcp_mod"))
+        .expect("fixture should be written");
+    let complete = exchange_one(call(1, "inspect_erlang_beam", json!({"path": path})));
+    let parent: Evidence =
+        serde_json::from_value(result_of(&complete)["structuredContent"].clone())
+            .expect("complete inspection should return evidence");
+    let parent_id = parent.evidence_id.to_string();
+    let source = json!({"kind":"retained-evidence", "evidence_id":parent_id});
+    let responses = exchange(&[
+        call(
+            2,
+            "inspect_erlang_beam",
+            json!({"path":path, "detail":"summary"}),
+        ),
+        call(
+            3,
+            "inspect_analysis_view",
+            json!({"source":source, "view":{"kind":"summary"}}),
+        ),
+        call(
+            4,
+            "inspect_analysis_view",
+            json!({"source":source, "view":{"kind":"beam", "collection":"atoms", "names":["mcp_mod"], "fields":["name"]}}),
+        ),
+        call(
+            5,
+            "inspect_analysis_view",
+            json!({"source":source, "view":{"kind":"beam", "collection":"atoms", "fields":["invalid"]}}),
+        ),
+        call(
+            6,
+            "inspect_erlang_beam",
+            json!({"path":path, "detail":"summary", "view":{"kind":"beam", "collection":"exports", "limit":1}}),
+        ),
+    ]);
+    for response in [&responses[0], &responses[1], &responses[2], &responses[4]] {
+        let result = result_of(response);
+        assert!(
+            result.get("isError").is_none(),
+            "BEAM view should succeed: {result}"
+        );
+        let evidence: Evidence = serde_json::from_value(result["structuredContent"].clone())
+            .expect("view should be evidence");
+        evidence.verify().expect("view evidence should verify");
+        assert_eq!(
+            evidence.evidence_links.as_slice(),
+            &[parent.evidence_id],
+            "view should link to parent"
+        );
+    }
+    assert_eq!(
+        result_of(&responses[0])["structuredContent"],
+        result_of(&responses[1])["structuredContent"],
+        "summary should be reproducible"
+    );
+    assert_eq!(
+        result_of(&responses[2])["structuredContent"]["normalized_result"]["page"]["items"],
+        json!([{"name":"mcp_mod", "source_index":0}]),
+        "filtered atoms should be returned"
+    );
+    assert_eq!(
+        result_of(&responses[3])["isError"],
+        true,
+        "invalid fields should be rejected"
+    );
+    assert_eq!(
+        result_of(&responses[4])["structuredContent"]["normalized_result"]["view"]["collection"],
+        "exports",
+        "an initial selector should be applied to the retained parent"
+    );
+    let invalid_initial_view = exchange_one(call(
+        8,
+        "inspect_erlang_beam",
+        json!({"path":path, "detail":"summary", "view":{"kind":"beam", "collection":"atoms", "fields":["invalid"]}}),
+    ));
+    assert_eq!(
+        result_of(&invalid_initial_view)["isError"],
+        true,
+        "an invalid initial selector should be refused"
+    );
+    let separate = exchange_one(call(
+        7,
+        "inspect_analysis_view",
+        json!({"source":source, "view":{"kind":"summary"}}),
+    ));
+    assert_eq!(
+        result_of(&separate)["isError"],
+        true,
+        "parents must not cross sessions"
+    );
+}
+
+#[test]
+fn beam_initial_summary_view_is_rejected() {
+    let directory = tempfile::tempdir().expect("temporary directory should be created");
+    let path = directory.path().join("app.beam");
+    std::fs::write(&path, beam_fixture::erlang_beam_fixture("module"))
+        .expect("fixture should be written");
+    let response = exchange_one(call(
+        1,
+        "inspect_erlang_beam",
+        json!({"path": path, "detail": "summary", "view": {"kind": "summary"}}),
+    ));
+    let result = result_of(&response);
+    assert_eq!(
+        result["isError"], true,
+        "initial summary selector must be rejected: {result}"
+    );
+    assert_eq!(
+        result["structuredContent"]["error"]["code"], "invalid_request",
+        "invalid selector must report an input error: {result}"
+    );
+}
+
+#[test]
+fn beam_view_without_summary_detail_is_rejected() {
+    let directory = tempfile::tempdir().expect("temporary directory should be created");
+    let path = directory.path().join("app.beam");
+    std::fs::write(&path, beam_fixture::erlang_beam_fixture("module"))
+        .expect("fixture should be written");
+    let response = exchange_one(call(
+        1,
+        "inspect_erlang_beam",
+        json!({"path": path, "view": {"kind": "beam", "collection": "atoms"}}),
+    ));
+    let result = result_of(&response);
+    assert_eq!(
+        result["isError"], true,
+        "a view requires detail summary: {result}"
+    );
+    assert_eq!(
+        result["structuredContent"]["error"]["code"], "invalid_request",
+        "complete detail must refuse a view as an input error: {result}"
+    );
+}
+
+#[test]
+fn beam_summary_capacity_does_not_block_complete_detail() {
+    let directory = tempfile::tempdir().expect("temporary directory should be created");
+    let mut requests = Vec::new();
+    for index in 0..9_u64 {
+        let path = directory.path().join(format!("{index}.beam"));
+        std::fs::write(
+            &path,
+            beam_fixture::erlang_beam_fixture(&format!("module_{index}")),
+        )
+        .expect("fixture should be written");
+        requests.push(call(
+            index,
+            "inspect_erlang_beam",
+            json!({"path":path, "detail":"summary"}),
+        ));
+    }
+    requests.push(call(
+        9,
+        "inspect_erlang_beam",
+        json!({"path":directory.path().join("8.beam"), "detail":"complete"}),
+    ));
+    let responses = exchange(&requests);
+    for response in &responses[..8] {
+        assert!(
+            result_of(response).get("isError").is_none(),
+            "first eight summaries should succeed: {response}"
+        );
+    }
+    assert_eq!(
+        result_of(&responses[8])["isError"],
+        true,
+        "ninth summary should exceed capacity"
+    );
+    assert!(
+        result_of(&responses[9]).get("isError").is_none(),
+        "complete inspection should remain available"
+    );
 }
 
 #[test]

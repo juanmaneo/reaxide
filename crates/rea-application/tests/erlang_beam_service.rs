@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::fs;
 use std::path::Path;
 
-use rea_application::erlang::beam::{BeamPort, BeamService};
+use rea_application::erlang::beam::{BeamPort, BeamService, project_view, summarize_retained};
 use rea_domain::cancellation::CancellationSignal;
 use rea_domain::erlang::beam::{ErlangBeam, InspectErlangBeamInput};
 use rea_domain::error::{AnalysisError, AnalysisErrorKind, CallerLifetime};
@@ -74,6 +74,111 @@ fn fixture_report(dir: &Path) -> (String, ErlangBeam) {
 
 fn projected(error: &AnalysisError) -> Value {
     error.project(CallerLifetime::Invocation).to_value()
+}
+
+#[test]
+fn retained_summary_and_pages_are_linked_and_do_not_reopen_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, report) = fixture_report(dir.path());
+    let provider = FakeProvider::new(report);
+    let signal = CancellationSignal::new();
+    let summary = BeamService::new(&provider)
+        .inspect_summary(Some(&json!({"path": path})), &signal)
+        .unwrap();
+    fs::write(&path, b"changed after inspection").unwrap();
+    assert_eq!(provider.calls.get(), 1);
+    summary.parent.verify().unwrap();
+    summary.view.verify().unwrap();
+    assert_eq!(summary.view.operation, "inspect_analysis_view");
+    assert_eq!(
+        summary.view.evidence_links.as_slice(),
+        &[summary.parent.evidence_id]
+    );
+    assert_eq!(
+        summary.view.normalized_result["summary"]["module"],
+        "beam_fixture"
+    );
+    let mut result = summary.view.normalized_result.clone();
+    let digest = result
+        .as_object_mut()
+        .unwrap()
+        .remove("view_digest")
+        .unwrap();
+    assert_eq!(
+        digest,
+        rea_domain::json::canonical_digest(&result).to_string()
+    );
+    let page = project_view(
+        &summary.parent,
+        &json!({"kind":"beam", "collection":"atoms", "names":["beam_fixture"], "fields":["name"]}),
+        &signal,
+    )
+    .unwrap();
+    page.verify().unwrap();
+    assert_eq!(
+        page.evidence_links.as_slice(),
+        &[summary.parent.evidence_id]
+    );
+    assert_eq!(
+        page.normalized_result["page"]["items"],
+        json!([{"name":"beam_fixture", "source_index":0}])
+    );
+    assert_eq!(page.normalized_result["view"]["limit"], 64);
+    assert_eq!(provider.calls.get(), 1);
+    assert_eq!(
+        summarize_retained(summary.parent.clone(), &signal)
+            .unwrap()
+            .view
+            .normalized_result,
+        summary.view.normalized_result
+    );
+}
+
+#[test]
+fn projection_rejects_invalid_input_and_preserves_parent_on_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, report) = fixture_report(dir.path());
+    let signal = CancellationSignal::new();
+    let provider = FakeProvider::new(report);
+    let parent = BeamService::new(&provider)
+        .inspect(Some(&json!({"path":path})), &signal)
+        .unwrap();
+    for selector in [
+        json!({"kind":"summary", "extra":true}),
+        json!({"kind":"beam", "collection":"atoms", "fields":["bad"]}),
+    ] {
+        assert!(matches!(
+            project_view(&parent, &selector, &signal)
+                .unwrap_err()
+                .kind(),
+            AnalysisErrorKind::Input(_)
+        ));
+    }
+    let mut tampered = parent.clone();
+    tampered.normalized_result["module"] = json!("tampered");
+    assert!(matches!(
+        project_view(&tampered, &json!({"kind":"summary"}), &signal)
+            .unwrap_err()
+            .kind(),
+        AnalysisErrorKind::Input(_)
+    ));
+    let error = summarize_retained(tampered.clone(), &signal).unwrap_err();
+    assert_eq!(
+        error.partial_observation(),
+        Some(&serde_json::to_value(tampered).unwrap())
+    );
+    signal.cancel();
+    assert!(matches!(
+        project_view(&parent, &json!({"kind":"summary"}), &signal)
+            .unwrap_err()
+            .kind(),
+        AnalysisErrorKind::Cancelled(_)
+    ));
+    let error = summarize_retained(parent.clone(), &signal).unwrap_err();
+    assert_eq!(
+        error.partial_observation(),
+        Some(&serde_json::to_value(parent).unwrap())
+    );
 }
 
 #[test]

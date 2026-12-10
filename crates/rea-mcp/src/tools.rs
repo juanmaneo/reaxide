@@ -28,7 +28,10 @@ use rea_application::binary_diagnostics::{
     pe_load_config::PeLoadConfigService,
     pe_resources::PeResourcesService,
 };
-use rea_application::erlang::beam::BeamService;
+use rea_application::erlang::beam::{
+    BeamService, OPERATION as BEAM_OPERATION, RetainedBeamSummary,
+    project_view as project_beam_view,
+};
 use rea_application::go::binary::GoBinaryService;
 use rea_application::kuna::procedures::KunaProcedureService;
 use rea_application::kuna::strings::KunaStringService;
@@ -42,6 +45,7 @@ use rea_domain::erlang::beam::{
     MIN_INSPECT_ERLANG_BEAM_ATOMS, MIN_INSPECT_ERLANG_BEAM_CHUNKS,
     MIN_INSPECT_ERLANG_BEAM_FILE_BYTES,
 };
+use rea_domain::erlang_beam_view::ErlangBeamView;
 use rea_domain::error::{
     AnalysisError, CallerLifetime, ConfigurationSettingIssue as AnalysisConfigurationSettingIssue,
     InputIssue, InputIssueReason, ResourceKind,
@@ -146,6 +150,7 @@ struct RetainedByteEntropyEvidence {
 pub(crate) struct ToolSession {
     byte_entropy_evidence: HashMap<EvidenceId, RetainedByteEntropyEvidence>,
     native_exports_evidence: HashMap<EvidenceId, Evidence>,
+    beam_evidence: HashMap<EvidenceId, Evidence>,
     kuna_procedures: Option<KunaProcedureService>,
     kuna_strings: Option<KunaStringService>,
 }
@@ -158,6 +163,22 @@ impl ToolSession {
             BYTE_ENTROPY_OPERATION,
             "byte-entropy",
         )
+    }
+
+    fn ensure_beam_capacity(&self) -> Result<(), AnalysisError> {
+        check_capacity(&self.beam_evidence, None, BEAM_OPERATION, "BEAM")
+    }
+
+    fn retain_beam(&mut self, retained: RetainedBeamSummary) -> Result<Evidence, AnalysisError> {
+        let evidence_id = retained.parent.evidence_id;
+        check_capacity(
+            &self.beam_evidence,
+            Some(evidence_id),
+            BEAM_OPERATION,
+            "BEAM",
+        )?;
+        self.beam_evidence.insert(evidence_id, retained.parent);
+        Ok(retained.view)
     }
 
     fn ensure_native_exports_capacity(&self) -> Result<(), AnalysisError> {
@@ -435,7 +456,7 @@ const TOOLS: [Tool; 20] = [
     },
     Tool {
         name: "inspect_analysis_view",
-        description: "Project a view of Evidence retained during this MCP session by inspect_byte_entropy or inspect_native_exports with detail: summary. Byte-entropy sources support the summary view. Native-exports sources support the summary view and paged exports or issues views selected by offset, limit, indices, and for exports also names and fields; no-match pages do not prove absence when coverage is incomplete. Other analysis-view source and selector families remain unavailable.",
+        description: "Project a view of Evidence retained during this MCP session by inspect_byte_entropy, inspect_native_exports or inspect_erlang_beam with detail: summary. Byte-entropy sources support the summary view. Native-exports sources support the summary view and paged exports or issues views selected by offset, limit, indices, and for exports also names and fields; no-match pages do not prove absence when coverage is incomplete. BEAM sources also support paged atoms, exports, imports, lambdas and chunks selected by names, indices and fields; imports additionally support modules. Other analysis-view source and selector families remain unavailable.",
         path_description: "",
         integers: &[],
         architecture: false,
@@ -443,7 +464,7 @@ const TOOLS: [Tool; 20] = [
     },
     Tool {
         name: "inspect_erlang_beam",
-        description: "Inspect one explicit local Erlang BEAM IFF container without executing bytecode or installing Erlang. Returns form/chunk byte ranges and payload SHA-256, atoms, export/import/lambda tables with resolved atom names, and the Code header. Output is complete; summary detail and view selection are not available yet. Reads a stable regular file; malformed or truncated input and exhausted parser budgets return no partial success. No BEAM emulator is required.",
+        description: "Inspect one explicit local Erlang BEAM IFF container without executing bytecode or installing Erlang. Returns form/chunk byte ranges and payload SHA-256, atoms, export/import/lambda tables with resolved atom names, and the Code header. Complete detail returns all rows; summary detail retains the complete parent for same-session summary and BEAM table views, with an optional initial view selector. The session retains at most eight BEAM parents. Reads a stable regular file; malformed or truncated input and exhausted parser budgets return no partial success. No BEAM emulator is required.",
         path_description: "Absolute filesystem path to a BEAM file",
         integers: &[
             (
@@ -914,6 +935,9 @@ fn run_analysis_view(
             None,
         ));
     };
+    if let Some(parent) = session.beam_evidence.get(&evidence_id) {
+        return project_beam_view(parent, view_value, signal);
+    }
     if let Some(parent) = session.native_exports_evidence.get(&evidence_id) {
         return project_native_exports_view(parent, view_value, signal);
     }
@@ -988,9 +1012,48 @@ fn view_input_error(
 fn run_erlang_beam(
     arguments: Option<&Value>,
     signal: &CancellationSignal,
-    _session: &mut ToolSession,
+    session: &mut ToolSession,
 ) -> Result<Evidence, AnalysisError> {
-    BeamService::new(BeamProvider).inspect(arguments, signal)
+    let detail_mode = detail(arguments, BEAM_OPERATION)?;
+    let service = BeamService::new(BeamProvider);
+    match detail_mode {
+        Detail::Complete => service.inspect(without_detail(arguments).as_deref(), signal),
+        Detail::Summary => {
+            let selected_view = arguments.and_then(|value| value.get("view"));
+            if let Some(view) = selected_view {
+                ErlangBeamView::parse(view)?;
+                if view.get("kind") != Some(&json!("beam")) {
+                    return Err(AnalysisError::input(
+                        BEAM_OPERATION,
+                        [
+                            InputIssue::new(["view", "kind"], InputIssueReason::InvalidValue)
+                                .with_expected(json!("beam")),
+                        ],
+                    ));
+                }
+            }
+            let analysis_arguments = match arguments {
+                Some(Value::Object(object)) if object.contains_key("view") => {
+                    let mut filtered = object.clone();
+                    filtered.remove("view");
+                    filtered.remove("detail");
+                    Some(Cow::Owned(Value::Object(filtered)))
+                }
+                _ => without_detail(arguments),
+            };
+            session.ensure_beam_capacity()?;
+            let summary = service.inspect_summary(analysis_arguments.as_deref(), signal)?;
+            let projection = match selected_view {
+                Some(view) => Some(project_beam_view(&summary.parent, view, signal)),
+                None => None,
+            };
+            let default_view = session.retain_beam(summary)?;
+            match projection {
+                Some(result) => result,
+                None => Ok(default_view),
+            }
+        }
+    }
 }
 
 fn run_pe_imports(
@@ -1161,6 +1224,54 @@ fn tool_result(structured: Value, is_error: bool) -> Value {
     result
 }
 
+fn analysis_view_schema() -> Value {
+    let mut schema = NativeExportsView::schema();
+    if let Some(variants) = schema.get_mut("anyOf").and_then(Value::as_array_mut) {
+        for (collection, fields) in [
+            ("atoms", &["index", "name"][..]),
+            ("exports", &["function_index", "function", "arity", "label"]),
+            (
+                "imports",
+                &[
+                    "module_index",
+                    "module",
+                    "function_index",
+                    "function",
+                    "arity",
+                ],
+            ),
+            (
+                "lambdas",
+                &[
+                    "function_index",
+                    "function",
+                    "arity",
+                    "label",
+                    "index",
+                    "free_vars",
+                    "old_unique",
+                ],
+            ),
+            ("chunks", &["index", "name", "location", "payload"]),
+        ] {
+            let mut properties = json!({
+                "kind": {"type": "string", "const": "beam"},
+                "collection": {"type": "string", "const": collection},
+                "offset": {"type": "integer", "minimum": 0, "maximum": MAX_SAFE_INTEGER, "default": 0},
+                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_SAFE_INTEGER, "default": 64},
+                "indices": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": MAX_SAFE_INTEGER}},
+                "names": {"type": "array", "items": {"type": "string"}},
+                "fields": {"type": "array", "items": {"type": "string", "enum": fields}}
+            });
+            if collection == "imports" {
+                properties["modules"] = json!({"type": "array", "items": {"type": "string"}});
+            }
+            variants.push(json!({"type": "object", "properties": properties, "required": ["kind", "collection"], "additionalProperties": false}));
+        }
+    }
+    schema
+}
+
 fn input_schema(tool: &Tool) -> Value {
     if tool.name == "inspect_analysis_view" {
         return json!({
@@ -1173,13 +1284,13 @@ fn input_schema(tool: &Tool) -> Value {
                         "evidence_id": {
                             "type": "string",
                             "pattern": "^ev_[0-9a-f]{64}$",
-                            "description": "Byte-entropy or native-exports parent Evidence ID retained in this MCP session",
+                            "description": "Byte-entropy, native-exports or BEAM parent Evidence ID retained in this MCP session",
                         },
                     },
                     "required": ["kind", "evidence_id"],
                     "additionalProperties": false,
                 },
-                "view": NativeExportsView::schema(),
+                "view": analysis_view_schema(),
             },
             "required": ["source", "view"],
             "additionalProperties": false,
@@ -1219,7 +1330,7 @@ fn input_schema(tool: &Tool) -> Value {
             }),
         );
     }
-    if tool.name == "inspect_native_exports" {
+    if matches!(tool.name, "inspect_native_exports" | "inspect_erlang_beam") {
         properties.insert(
             "detail".into(),
             json!({
@@ -1229,6 +1340,13 @@ fn input_schema(tool: &Tool) -> Value {
                 "description": "Complete returns all Evidence inline; summary retains the complete parent in this session for inspect_analysis_view pages",
             }),
         );
+    }
+    if tool.name == "inspect_erlang_beam" {
+        let mut beam_schema = analysis_view_schema();
+        if let Some(variants) = beam_schema.get_mut("anyOf").and_then(Value::as_array_mut) {
+            variants.retain(|variant| variant["properties"]["kind"]["const"] == "beam");
+        }
+        properties.insert("view".into(), beam_schema);
     }
     let mut required = vec!["path"];
     match tool.name {
@@ -1272,12 +1390,20 @@ fn input_schema(tool: &Tool) -> Value {
         }
         _ => {}
     }
-    json!({
+    let mut schema = json!({
         "type": "object",
         "properties": properties,
         "required": required,
         "additionalProperties": false,
-    })
+    });
+    if tool.name == "inspect_erlang_beam" {
+        // Upstream admits an initial view only with an explicit summary detail.
+        schema["allOf"] = json!([{
+            "if": {"required": ["view"]},
+            "then": {"properties": {"detail": {"const": "summary"}}, "required": ["detail"]},
+        }]);
+    }
+    schema
 }
 
 fn integer_schema(member: &IntegerMember) -> Value {
