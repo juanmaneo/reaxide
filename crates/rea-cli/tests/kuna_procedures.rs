@@ -11,7 +11,6 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -30,10 +29,11 @@ const INVENTORY_JSON: &str = r#"{
     ]
 }"#;
 
+mod support;
+
 type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 fn executable(directory: &Path, name: &str) -> TestResult<PathBuf> {
-    let path = directory.join(name);
     let script = format!(
         r#"#!/bin/sh
 set -eu
@@ -46,11 +46,7 @@ cat <<'KUNA_JSON'
 KUNA_JSON
 "#
     );
-    fs::write(&path, script)?;
-    let mut permissions = fs::metadata(&path)?.permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&path, permissions)?;
-    Ok(path)
+    support::executable(directory, name, &script)
 }
 
 fn configured_rea(settings: &[(&str, &str)]) -> Command {

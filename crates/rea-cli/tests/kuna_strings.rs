@@ -6,7 +6,6 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -17,6 +16,8 @@ const ROWS: &str = r#"[
     {"address":16,"address_hex":"0x10","text":"alpha","length":5,"byte_length":6,"nul_terminated":true,"encoding":"ascii","section":null,"xrefs_count":0,"functions":[]},
     {"address":2,"address_hex":"0x2","text":"Beta!","length":5,"byte_length":5,"nul_terminated":false,"encoding":"utf8","section":".rodata","xrefs_count":0,"functions":[]}
 ]"#;
+
+mod support;
 
 type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -41,12 +42,7 @@ set -eu
 {call_record}printf '{{"binary":"%s","encoding":"all","min_length":5,"filter":null,"section":null,"termination":"any","scanned":"sections","xrefs":false,"count":2,"strings":{ROWS}}}\n' "$2"
 "#
     );
-    let path = directory.join(name);
-    fs::write(&path, script)?;
-    let mut permissions = fs::metadata(&path)?.permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&path, permissions)?;
-    Ok(path)
+    support::executable(directory, name, &script)
 }
 
 fn configured_command(settings: &[(&str, &str)]) -> Command {

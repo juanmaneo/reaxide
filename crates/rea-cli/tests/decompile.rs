@@ -4,24 +4,22 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::thread;
 
 use serde_json::Value;
+
+mod support;
 
 type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 fn executable(directory: &Path, name: &str) -> TestResult<PathBuf> {
-    let path = directory.join(name);
-    fs::write(
-        &path,
+    support::executable(
+        directory,
+        name,
         "#!/bin/sh\nprintf 'int answer(void) { return 42; }\\n'\n",
-    )?;
-    let mut permissions = fs::metadata(&path)?.permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&path, permissions)?;
-    Ok(path)
+    )
 }
 
 fn rea(arguments: &[&str], settings: &[(&str, &str)]) -> Output {
@@ -47,6 +45,43 @@ fn document(output: &Output, expected_code: i32) -> Value {
         String::from_utf8_lossy(&output.stderr)
     );
     serde_json::from_slice(&output.stdout).expect("rea should emit JSON")
+}
+
+#[test]
+fn concurrent_fixture_creation_and_decompilation_succeeds() {
+    let workers: Vec<_> = (0..8)
+        .map(|_| {
+            thread::spawn(|| {
+                for _ in 0..20 {
+                    let directory = tempfile::tempdir().expect("temporary directory");
+                    let source = directory.path().join("sample.bin");
+                    fs::write(&source, b"target").expect("source fixture");
+                    let command = executable(directory.path(), "kuna").expect("Kuna fixture");
+                    let output = rea(
+                        &[
+                            "decompile",
+                            source.to_str().expect("source path should be UTF-8"),
+                            "0x401000",
+                            "--json",
+                        ],
+                        &[(
+                            "REA_KUNA_COMMAND",
+                            command.to_str().expect("command path should be UTF-8"),
+                        )],
+                    );
+                    let evidence = document(&output, 0);
+                    assert_eq!(
+                        evidence["normalized_result"]["pseudocode"],
+                        "int answer(void) { return 42; }\n",
+                        "each concurrent fixture should execute successfully"
+                    );
+                }
+            })
+        })
+        .collect();
+    for worker in workers {
+        worker.join().expect("fixture worker should not panic");
+    }
 }
 
 #[test]
@@ -108,14 +143,11 @@ fn refuses_an_unported_environment_provider_before_invoking_kuna() -> TestResult
     let source = directory.path().join("sample.bin");
     let marker = directory.path().join("invoked");
     fs::write(&source, b"target")?;
-    let command = directory.path().join("kuna");
-    fs::write(
-        &command,
-        format!("#!/bin/sh\nprintf invoked > '{}'\n", marker.display()),
+    let command = support::executable(
+        directory.path(),
+        "kuna",
+        &format!("#!/bin/sh\nprintf invoked > '{}'\n", marker.display()),
     )?;
-    let mut permissions = fs::metadata(&command)?.permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&command, permissions)?;
     let command_text = command.to_str().expect("temporary path should be UTF-8");
     let source_text = source.to_str().expect("temporary path should be UTF-8");
 
