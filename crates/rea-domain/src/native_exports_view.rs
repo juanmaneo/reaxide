@@ -53,9 +53,9 @@ enum Selector {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct Page {
-    offset: u64,
-    limit: u64,
+pub(crate) struct Page {
+    pub(crate) offset: u64,
+    pub(crate) limit: u64,
 }
 
 fn all_fields() -> Vec<&'static str> {
@@ -382,7 +382,10 @@ fn normalized_page(page: &Page, collection: &str, indices: &Option<Vec<u64>>) ->
     output
 }
 
-fn check_keys(object: &Map<String, Value>, allowed: &[&str]) -> Result<(), AnalysisError> {
+pub(crate) fn check_keys(
+    object: &Map<String, Value>,
+    allowed: &[&str],
+) -> Result<(), AnalysisError> {
     for key in object.keys() {
         if !allowed.contains(&key.as_str()) {
             return Err(view_issue(
@@ -395,7 +398,7 @@ fn check_keys(object: &Map<String, Value>, allowed: &[&str]) -> Result<(), Analy
     Ok(())
 }
 
-fn safe_integer(value: &Value, minimum: u64) -> Option<u64> {
+pub(crate) fn safe_integer(value: &Value, minimum: u64) -> Option<u64> {
     let number = value.as_number()?;
     let integer = number.as_u64().or_else(|| {
         number
@@ -413,7 +416,7 @@ fn safe_integer(value: &Value, minimum: u64) -> Option<u64> {
         .then_some(integer)
 }
 
-fn page_integer(
+pub(crate) fn page_integer(
     value: Option<&Value>,
     key: &str,
     minimum: u64,
@@ -431,7 +434,7 @@ fn page_integer(
     }
 }
 
-fn optional_array<T>(
+pub(crate) fn optional_array<T>(
     object: &Map<String, Value>,
     key: &str,
     parse: impl Fn(&Value, usize) -> Result<T, AnalysisError>,
@@ -450,7 +453,7 @@ fn optional_array<T>(
         .map(Some)
 }
 
-fn select_rows(
+pub(crate) fn select_rows(
     rows: &[Value],
     page: &Page,
     indices: Option<&[u64]>,
@@ -485,7 +488,7 @@ fn select_rows(
     (selected, total)
 }
 
-fn page_coverage(page: &Page, examined: usize, total: u64) -> Value {
+pub(crate) fn page_coverage(page: &Page, examined: usize, total: u64) -> Value {
     let count = examined as u64;
     let exhausted = page.offset >= total || count >= total.saturating_sub(page.offset);
     let next_offset = if exhausted {
@@ -498,7 +501,7 @@ fn page_coverage(page: &Page, examined: usize, total: u64) -> Value {
 }
 
 // JavaScript represents integral JSON numbers without distinguishing floats.
-fn normalize_integer_numbers(value: &mut Value) {
+pub(crate) fn normalize_integer_numbers(value: &mut Value) {
     match value {
         Value::Number(number) if number.is_f64() => {
             if let Some(integer) = safe_integer(value, 0) {
@@ -795,7 +798,10 @@ fn verify_subject(parent: &Evidence, report: &Value) -> Result<(), AnalysisError
     }
 }
 
-fn bounded_messages<'a>(values: impl Iterator<Item = &'a str>, evidence_id: &str) -> Vec<String> {
+pub(crate) fn bounded_messages<'a>(
+    values: impl Iterator<Item = &'a str>,
+    evidence_id: &str,
+) -> Vec<String> {
     const MAX_BYTES: usize = 256 * 1024;
     let unique: BTreeSet<&str> = values.collect();
     let wire_bytes = |value: &str| {
@@ -833,7 +839,7 @@ fn bounded_messages<'a>(values: impl Iterator<Item = &'a str>, evidence_id: &str
     retained
 }
 
-fn view_issue(path: &[&str], reason: InputIssueReason, message: &str) -> AnalysisError {
+pub(crate) fn view_issue(path: &[&str], reason: InputIssueReason, message: &str) -> AnalysisError {
     AnalysisError::input(
         VIEW_OPERATION,
         [
@@ -843,7 +849,7 @@ fn view_issue(path: &[&str], reason: InputIssueReason, message: &str) -> Analysi
     )
 }
 
-fn array_issue(key: &str, index: usize, message: &str) -> AnalysisError {
+pub(crate) fn array_issue(key: &str, index: usize, message: &str) -> AnalysisError {
     AnalysisError::input(
         VIEW_OPERATION,
         [InputIssue::new(
@@ -873,7 +879,7 @@ where
     source_message(field, &message).with_cause(cause)
 }
 
-fn source_message(field: &str, message: &str) -> AnalysisError {
+pub(crate) fn source_message(field: &str, message: &str) -> AnalysisError {
     AnalysisError::input(
         VIEW_OPERATION,
         [

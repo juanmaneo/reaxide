@@ -11,6 +11,7 @@ pub mod byte_entropy_view;
 pub mod cancellation;
 pub mod digest;
 pub mod erlang;
+pub mod erlang_beam_view;
 pub mod error;
 pub mod evidence;
 pub mod firmware;
