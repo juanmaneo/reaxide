@@ -20,5 +20,6 @@ pub mod go_binary_view;
 pub mod input;
 pub mod json;
 pub mod native;
+pub mod native_exports_view;
 pub mod providers;
 pub mod rust_binary;

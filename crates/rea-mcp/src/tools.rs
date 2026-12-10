@@ -11,13 +11,18 @@ use std::collections::HashMap;
 
 use rea_application::binary_diagnostics::{
     apple_ips::AppleIpsService,
-    byte_entropy::{ByteEntropyService, RetainedByteEntropySummary},
+    byte_entropy::{
+        ByteEntropyService, OPERATION as BYTE_ENTROPY_OPERATION, RetainedByteEntropySummary,
+    },
     devicetree::DevicetreeService,
     electron_fuses::ElectronFuseService,
     elf_notes::ElfNotesService,
     hardening::BinaryHardeningService,
     kernel_module::KernelModuleService,
-    native_exports::NativeExportsService,
+    native_exports::{
+        NativeExportsService, OPERATION as NATIVE_EXPORTS_OPERATION, RetainedNativeExportsSummary,
+        project_view as project_native_exports_view,
+    },
     pe_certificates::PeCertificatesService,
     pe_imports::PeImportsService,
     pe_load_config::PeLoadConfigService,
@@ -90,6 +95,7 @@ use rea_domain::native::pe_resources::{
     DEFAULT_INSPECT_PE_DIRECTORY_ENTRIES, DEFAULT_INSPECT_PE_FILE_BYTES,
     MAX_INSPECT_PE_DIRECTORY_ENTRIES, MAX_INSPECT_PE_FILE_BYTES,
 };
+use rea_domain::native_exports_view::NativeExportsView;
 use rea_native::ElectronFuseProvider;
 use rea_native::GoBinaryProvider;
 use rea_native::NativeExportsProvider;
@@ -139,16 +145,44 @@ struct RetainedByteEntropyEvidence {
 #[derive(Default)]
 pub(crate) struct ToolSession {
     byte_entropy_evidence: HashMap<EvidenceId, RetainedByteEntropyEvidence>,
+    native_exports_evidence: HashMap<EvidenceId, Evidence>,
     kuna_procedures: Option<KunaProcedureService>,
     kuna_strings: Option<KunaStringService>,
 }
 
 impl ToolSession {
     fn ensure_byte_entropy_capacity(&self) -> Result<(), AnalysisError> {
-        if self.byte_entropy_evidence.len() >= MAX_RETAINED_BYTE_ENTROPY_PARENTS {
-            return Err(byte_entropy_capacity_error());
-        }
-        Ok(())
+        check_capacity(
+            &self.byte_entropy_evidence,
+            None,
+            BYTE_ENTROPY_OPERATION,
+            "byte-entropy",
+        )
+    }
+
+    fn ensure_native_exports_capacity(&self) -> Result<(), AnalysisError> {
+        check_capacity(
+            &self.native_exports_evidence,
+            None,
+            NATIVE_EXPORTS_OPERATION,
+            "native-exports",
+        )
+    }
+
+    fn retain_native_exports(
+        &mut self,
+        retained: RetainedNativeExportsSummary,
+    ) -> Result<Evidence, AnalysisError> {
+        let evidence_id = retained.parent.evidence_id;
+        check_capacity(
+            &self.native_exports_evidence,
+            Some(evidence_id),
+            NATIVE_EXPORTS_OPERATION,
+            "native-exports",
+        )?;
+        self.native_exports_evidence
+            .insert(evidence_id, retained.parent);
+        Ok(retained.view)
     }
 
     fn retain_byte_entropy(
@@ -156,11 +190,12 @@ impl ToolSession {
         retained: RetainedByteEntropySummary,
     ) -> Result<Evidence, AnalysisError> {
         let evidence_id = retained.parent.evidence_id;
-        if !self.byte_entropy_evidence.contains_key(&evidence_id)
-            && self.byte_entropy_evidence.len() >= MAX_RETAINED_BYTE_ENTROPY_PARENTS
-        {
-            return Err(byte_entropy_capacity_error());
-        }
+        check_capacity(
+            &self.byte_entropy_evidence,
+            Some(evidence_id),
+            BYTE_ENTROPY_OPERATION,
+            "byte-entropy",
+        )?;
         let view = retained.view.clone();
         self.byte_entropy_evidence.insert(
             evidence_id,
@@ -205,17 +240,27 @@ fn kuna_configuration_error(error: rea_config::ConfigurationError) -> AnalysisEr
 }
 
 const FILE_BYTES_DESCRIPTION: &str = "Maximum stable artifact bytes to read (default 64 MiB)";
-const MAX_RETAINED_BYTE_ENTROPY_PARENTS: usize = 8;
+const MAX_RETAINED_PARENTS: usize = 8;
 
-fn byte_entropy_capacity_error() -> AnalysisError {
-    AnalysisError::resource_constraint(
-        "inspect_byte_entropy",
+/// Refuse a new distinct parent once the session retains `MAX_RETAINED_PARENTS` of this family.
+fn check_capacity<T>(
+    retained: &HashMap<EvidenceId, T>,
+    evidence_id: Option<EvidenceId>,
+    operation: &str,
+    label: &str,
+) -> Result<(), AnalysisError> {
+    let known = evidence_id.is_some_and(|id| retained.contains_key(&id));
+    if known || retained.len() < MAX_RETAINED_PARENTS {
+        return Ok(());
+    }
+    Err(AnalysisError::resource_constraint(
+        operation,
         ResourceKind::Capacity,
         format!(
-            "The MCP session already retains {MAX_RETAINED_BYTE_ENTROPY_PARENTS} byte-entropy parent reports. Start a new session or request complete detail."
+            "The MCP session already retains {MAX_RETAINED_PARENTS} {label} parent reports. Start a new session or request complete detail."
         ),
         None,
-    )
+    ))
 }
 
 const TOOLS: [Tool; 20] = [
@@ -390,7 +435,7 @@ const TOOLS: [Tool; 20] = [
     },
     Tool {
         name: "inspect_analysis_view",
-        description: "Project the summary view of byte-entropy Evidence retained by inspect_byte_entropy detail: summary during this MCP session. Only retained byte-entropy sources and the summary view are supported; other analysis-view source and selector families remain unavailable.",
+        description: "Project a view of Evidence retained during this MCP session by inspect_byte_entropy or inspect_native_exports with detail: summary. Byte-entropy sources support the summary view. Native-exports sources support the summary view and paged exports or issues views selected by offset, limit, indices, and for exports also names and fields; no-match pages do not prove absence when coverage is incomplete. Other analysis-view source and selector families remain unavailable.",
         path_description: "",
         integers: &[],
         architecture: false,
@@ -551,7 +596,7 @@ const TOOLS: [Tool; 20] = [
     },
     Tool {
         name: "inspect_native_exports",
-        description: "Inspect one explicit local PE or ELF image's export table without executing it or opening an engine. Returns PE names, ordinals, addresses and forwarders or ELF defined dynamic symbols and versions. Coverage can be partial or unsupported; an empty complete inventory means no exports were declared. Mach-O exports use inspect_macho. Complete output only; summary detail and retained views are not available.",
+        description: "Inspect one explicit local PE or ELF image's export table without executing it or opening an engine. Returns PE names, ordinals, addresses and forwarders or ELF defined dynamic symbols and versions. Coverage can be partial or unsupported; an empty complete inventory means no exports were declared. Mach-O exports use inspect_macho. Complete detail returns all rows inline. Summary detail returns counts and coverage and retains the complete parent Evidence for same-session inspect_analysis_view summary or native-exports pages. The session retains at most eight distinct native-exports parents.",
         path_description: "Absolute filesystem path to a PE or ELF image",
         integers: &[(
             "max_file_bytes",
@@ -709,38 +754,37 @@ fn run_binary_hardening(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ByteEntropyDetail {
+enum Detail {
     Complete,
     Summary,
 }
 
-fn byte_entropy_detail(arguments: Option<&Value>) -> Result<ByteEntropyDetail, AnalysisError> {
+fn detail(arguments: Option<&Value>, operation: &str) -> Result<Detail, AnalysisError> {
     let Some(object) = arguments.and_then(Value::as_object) else {
-        return Ok(ByteEntropyDetail::Complete);
+        return Ok(Detail::Complete);
     };
     let Some(selection) = object.get("detail") else {
-        return Ok(ByteEntropyDetail::Complete);
+        return Ok(Detail::Complete);
     };
     match selection.as_str() {
-        Some("complete") => Ok(ByteEntropyDetail::Complete),
-        Some("summary") => Ok(ByteEntropyDetail::Summary),
-        Some(_) => Err(byte_entropy_detail_input_error(
+        Some("complete") => Ok(Detail::Complete),
+        Some("summary") => Ok(Detail::Summary),
+        Some(_) => Err(detail_input_error(
+            operation,
             InputIssueReason::InvalidValue,
         )),
-        None => Err(byte_entropy_detail_input_error(
-            InputIssueReason::InvalidType,
-        )),
+        None => Err(detail_input_error(operation, InputIssueReason::InvalidType)),
     }
 }
 
-fn byte_entropy_detail_input_error(reason: InputIssueReason) -> AnalysisError {
+fn detail_input_error(operation: &str, reason: InputIssueReason) -> AnalysisError {
     AnalysisError::input(
-        "inspect_byte_entropy",
+        operation,
         [InputIssue::new(["detail"], reason).with_expected(json!(["complete", "summary"]))],
     )
 }
 
-fn byte_entropy_arguments(arguments: Option<&Value>) -> Option<Cow<'_, Value>> {
+fn without_detail(arguments: Option<&Value>) -> Option<Cow<'_, Value>> {
     match arguments {
         Some(Value::Object(object)) if object.contains_key("detail") => {
             let mut filtered = Map::new();
@@ -761,12 +805,12 @@ fn run_byte_entropy(
     signal: &CancellationSignal,
     session: &mut ToolSession,
 ) -> Result<Evidence, AnalysisError> {
-    let detail_mode = byte_entropy_detail(arguments)?;
-    let analysis_arguments = byte_entropy_arguments(arguments);
+    let detail_mode = detail(arguments, BYTE_ENTROPY_OPERATION)?;
+    let analysis_arguments = without_detail(arguments);
     match detail_mode {
-        ByteEntropyDetail::Complete => ByteEntropyService::new(ByteEntropyProvider)
+        Detail::Complete => ByteEntropyService::new(ByteEntropyProvider)
             .inspect(analysis_arguments.as_deref(), signal),
-        ByteEntropyDetail::Summary => {
+        Detail::Summary => {
             session.ensure_byte_entropy_capacity()?;
             let summary = ByteEntropyService::new(ByteEntropyProvider)
                 .inspect_summary(analysis_arguments.as_deref(), signal)?;
@@ -777,7 +821,7 @@ fn run_byte_entropy(
 
 fn run_analysis_view(
     arguments: Option<&Value>,
-    _signal: &CancellationSignal,
+    signal: &CancellationSignal,
     session: &mut ToolSession,
 ) -> Result<Evidence, AnalysisError> {
     let Some(Value::Object(object)) = arguments else {
@@ -870,6 +914,9 @@ fn run_analysis_view(
             None,
         ));
     };
+    if let Some(parent) = session.native_exports_evidence.get(&evidence_id) {
+        return project_native_exports_view(parent, view_value, signal);
+    }
     let Some(view) = view_value.as_object() else {
         return Err(view_input_error(
             &["view"],
@@ -910,7 +957,7 @@ fn run_analysis_view(
         return Err(AnalysisError::input(
             "inspect_analysis_view",
             [InputIssue::new(["source", "evidence_id"], InputIssueReason::InvalidValue)
-                .with_message("No byte-entropy parent Evidence with this identifier is retained in this MCP session.")],
+                .with_message("No supported parent Evidence with this identifier is retained in this MCP session.")],
         ));
     };
     if retained.parent.evidence_id != evidence_id
@@ -981,9 +1028,19 @@ fn run_pe_certificates(
 fn run_native_exports(
     arguments: Option<&Value>,
     signal: &CancellationSignal,
-    _session: &mut ToolSession,
+    session: &mut ToolSession,
 ) -> Result<Evidence, AnalysisError> {
-    NativeExportsService::new(NativeExportsProvider).inspect(arguments, signal)
+    let detail_mode = detail(arguments, NATIVE_EXPORTS_OPERATION)?;
+    let analysis_arguments = without_detail(arguments);
+    let service = NativeExportsService::new(NativeExportsProvider);
+    match detail_mode {
+        Detail::Complete => service.inspect(analysis_arguments.as_deref(), signal),
+        Detail::Summary => {
+            session.ensure_native_exports_capacity()?;
+            let summary = service.inspect_summary(analysis_arguments.as_deref(), signal)?;
+            session.retain_native_exports(summary)
+        }
+    }
 }
 
 fn run_electron_fuses(
@@ -1116,20 +1173,13 @@ fn input_schema(tool: &Tool) -> Value {
                         "evidence_id": {
                             "type": "string",
                             "pattern": "^ev_[0-9a-f]{64}$",
-                            "description": "Byte-entropy parent Evidence ID retained in this MCP session",
+                            "description": "Byte-entropy or native-exports parent Evidence ID retained in this MCP session",
                         },
                     },
                     "required": ["kind", "evidence_id"],
                     "additionalProperties": false,
                 },
-                "view": {
-                    "type": "object",
-                    "properties": {
-                        "kind": {"type": "string", "enum": ["summary"]},
-                    },
-                    "required": ["kind"],
-                    "additionalProperties": false,
-                },
+                "view": NativeExportsView::schema(),
             },
             "required": ["source", "view"],
             "additionalProperties": false,
@@ -1166,6 +1216,17 @@ fn input_schema(tool: &Tool) -> Value {
                 "enum": ["complete", "summary"],
                 "default": "complete",
                 "description": "Complete returns all Evidence inline; summary retains the complete parent in this session and returns its ten longest classified runs",
+            }),
+        );
+    }
+    if tool.name == "inspect_native_exports" {
+        properties.insert(
+            "detail".into(),
+            json!({
+                "type": "string",
+                "enum": ["complete", "summary"],
+                "default": "complete",
+                "description": "Complete returns all Evidence inline; summary retains the complete parent in this session for inspect_analysis_view pages",
             }),
         );
     }

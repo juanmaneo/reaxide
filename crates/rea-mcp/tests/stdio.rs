@@ -288,8 +288,8 @@ fn tools_list_advertises_all_tools_with_derived_annotations() {
         json!(["retained-evidence"])
     );
     assert_eq!(
-        view_tool["inputSchema"]["properties"]["view"]["properties"]["kind"]["enum"],
-        json!(["summary"])
+        view_tool["inputSchema"]["properties"]["view"],
+        rea_domain::native_exports_view::NativeExportsView::schema()
     );
 
     let list_strings = tools
@@ -512,7 +512,11 @@ fn tools_list_advertises_all_tools_with_derived_annotations() {
             .as_object()
             .unwrap()
             .len(),
-        2
+        3
+    );
+    assert_eq!(
+        native_exports["inputSchema"]["properties"]["detail"]["enum"],
+        json!(["complete", "summary"])
     );
 
     let electron_fuses = find_tool("inspect_electron_fuses");
@@ -1246,6 +1250,91 @@ fn tools_call_decodes_an_erlang_beam_module_inline() {
 }
 
 #[test]
+fn native_exports_summary_retains_parent_for_pages() {
+    let directory = tempfile::tempdir().expect("temporary directory should be created");
+    let path = directory.path().join("exports.exe");
+    std::fs::write(
+        &path,
+        pe_resources_fixture::pe_resource_fixture(false, None).bytes,
+    )
+    .expect("fixture should be written");
+    let path_text = path.to_str().expect("fixture path should be UTF-8");
+    let complete = exchange_one(call(
+        1,
+        "inspect_native_exports",
+        json!({"path": path_text}),
+    ));
+    let parent = &result_of(&complete)["structuredContent"];
+    let parent_id = parent["evidence_id"]
+        .as_str()
+        .expect("parent should have an id");
+    let responses = exchange(&[
+        call(
+            2,
+            "inspect_native_exports",
+            json!({"path": path_text, "detail": "summary"}),
+        ),
+        call(
+            3,
+            "inspect_analysis_view",
+            json!({"source": {"kind": "retained-evidence", "evidence_id": parent_id}, "view": {"kind": "summary"}}),
+        ),
+        call(
+            4,
+            "inspect_analysis_view",
+            json!({"source": {"kind": "retained-evidence", "evidence_id": parent_id}, "view": {"kind": "native-exports", "collection": "exports", "offset": 0, "limit": 1}}),
+        ),
+        call(
+            5,
+            "inspect_analysis_view",
+            json!({"source": {"kind": "retained-evidence", "evidence_id": parent_id}, "view": {"kind": "native-exports", "collection": "issues", "limit": 1}}),
+        ),
+    ]);
+    for response in &responses {
+        assert!(
+            result_of(response).get("isError").is_none(),
+            "retained views should succeed: {response}"
+        );
+        let evidence: Evidence =
+            serde_json::from_value(result_of(response)["structuredContent"].clone())
+                .expect("view should be evidence");
+        evidence.verify().expect("view evidence should verify");
+        assert_eq!(
+            evidence.normalized_result["parent_evidence_id"], parent_id,
+            "view should link to complete parent"
+        );
+    }
+    assert_eq!(
+        result_of(&responses[0])["structuredContent"],
+        result_of(&responses[1])["structuredContent"],
+        "summary should be reproducible"
+    );
+    assert_eq!(
+        result_of(&responses[2])["structuredContent"]["normalized_result"]["items"]
+            .as_array()
+            .expect("page should have items")
+            .len(),
+        0,
+        "fixture has no exports"
+    );
+    assert_eq!(
+        result_of(&responses[3])["structuredContent"]["normalized_result"]["view"]["collection"],
+        "issues",
+        "issues page should be selectable"
+    );
+    let separate = exchange_one(call(
+        6,
+        "inspect_analysis_view",
+        json!({"source": {"kind": "retained-evidence", "evidence_id": parent_id}, "view": {"kind": "summary"}}),
+    ));
+    assert_eq!(
+        result_of(&separate)["isError"],
+        true,
+        "parents should not cross sessions"
+    );
+}
+
+#[test]
 fn tools_call_returns_native_exports_evidence_inline_and_errors_as_tool_results() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("exports.exe");
@@ -1276,7 +1365,7 @@ fn tools_call_returns_native_exports_evidence_inline_and_errors_as_tool_results(
     std::fs::write(&invalid_path, b"not an image").unwrap();
     for arguments in [
         json!({"path": invalid_path.to_str().unwrap()}),
-        json!({"path": path.to_str().unwrap(), "detail": "summary"}),
+        json!({"path": path.to_str().unwrap(), "detail": "invalid"}),
     ] {
         let failed = exchange_one(call(31, "inspect_native_exports", arguments));
         let failed_result = result_of(&failed);

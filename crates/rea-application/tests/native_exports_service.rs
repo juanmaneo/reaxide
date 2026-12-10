@@ -5,19 +5,21 @@
 use std::cell::Cell;
 
 use rea_application::binary_diagnostics::native_exports::{
-    NativeExportsPort, NativeExportsService,
+    NativeExportsPort, NativeExportsService, RetainedNativeExportsSummary, project_view,
+    summarize_retained,
 };
 use rea_domain::cancellation::CancellationSignal;
 use rea_domain::digest::Sha256Digest;
 use rea_domain::error::{AnalysisError, AnalysisErrorKind};
-use rea_domain::evidence::Evidence;
+use rea_domain::evidence::{Evidence, EvidenceObservation};
+use rea_domain::json::canonical_digest;
 use rea_domain::native::elf::InspectedArtifact;
 use rea_domain::native::native_exports::{
     ElfExport, InspectNativeExportsInput, NativeExports, NativeExportsCoverage,
     NativeExportsCoverageStatus, PeExport,
 };
 use rea_domain::providers::{ProviderIdentity, ProviderIdentity as Identity};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 const PATH: &str = "/fixtures/library";
 const TEST_PROVIDER: Identity = ProviderIdentity {
@@ -400,4 +402,211 @@ fn evidence_records_admitted_parameters_and_artifact_digest() {
         value["subject"]["digest"]["sha256"],
         serde_json::to_value(Sha256Digest::of(b"fixture")).expect("digest serializes")
     );
+}
+
+fn fake(report: NativeExports) -> FakeProvider {
+    FakeProvider {
+        report,
+        calls: Cell::new(0),
+        cancel_after_inspect: false,
+    }
+}
+
+fn summarize(provider: &FakeProvider) -> RetainedNativeExportsSummary {
+    NativeExportsService::new(provider)
+        .inspect_summary(Some(&json!({"path": PATH})), &CancellationSignal::new())
+        .expect("valid output should produce retained summary Evidence")
+}
+
+fn project(parent: &Evidence, view: &Value) -> Result<Evidence, AnalysisError> {
+    project_view(parent, view, &CancellationSignal::new())
+}
+
+#[test]
+fn summary_links_a_summary_view_to_one_complete_parent() {
+    let provider = fake(pe_report());
+    let summary = summarize(&provider);
+    assert_eq!(provider.calls.get(), 1, "the provider should run only once");
+    summary
+        .parent
+        .verify()
+        .expect("parent Evidence should verify");
+    summary.view.verify().expect("view Evidence should verify");
+    assert_eq!(summary.parent.operation, "inspect_native_exports");
+    assert_eq!(summary.view.operation, "inspect_analysis_view");
+    assert_eq!(
+        summary.view.evidence_links.as_slice(),
+        &[summary.parent.evidence_id],
+        "the summary view should link its complete parent"
+    );
+    let result = &summary.view.normalized_result;
+    assert_eq!(result["kind"], "summary");
+    assert_eq!(
+        result["parent_evidence_id"],
+        summary.parent.evidence_id.to_string()
+    );
+    assert_eq!(result["summary"]["format"], "pe");
+    assert_eq!(result["summary"]["export_count"], 1);
+    assert_eq!(result["coverage"]["total"], 1);
+}
+
+#[test]
+fn summary_view_digest_seals_the_projected_result() {
+    let summary = summarize(&fake(pe_report()));
+    let mut result = summary.view.normalized_result.clone();
+    let digest = result
+        .as_object_mut()
+        .expect("projection is an object")
+        .remove("view_digest")
+        .expect("projection carries a view_digest");
+    assert_eq!(digest, canonical_digest(&result).to_string());
+}
+
+#[test]
+fn summary_reports_the_elf_format_in_the_linked_view() {
+    let summary = summarize(&fake(elf_report()));
+    assert_eq!(summary.view.normalized_result["summary"]["format"], "elf");
+}
+
+#[test]
+fn projection_returns_matching_rows_as_a_linked_view_of_the_retained_parent() {
+    let summary = summarize(&fake(pe_report()));
+    let view = project(
+        &summary.parent,
+        &json!({"kind": "native-exports", "collection": "exports", "names": ["entry"], "fields": ["name"]}),
+    )
+    .expect("valid selector should produce a projection");
+    view.verify().expect("projection Evidence should verify");
+    assert_eq!(view.operation, "inspect_analysis_view");
+    assert_eq!(
+        view.evidence_links.as_slice(),
+        &[summary.parent.evidence_id],
+        "the projection should link its complete parent"
+    );
+    let result = &view.normalized_result;
+    assert_eq!(result["kind"], "native-exports");
+    assert_eq!(
+        result["items"],
+        json!([{"name": "entry", "source_index": 0}])
+    );
+    assert_eq!(result["coverage"]["total"], 1);
+    summary
+        .parent
+        .verify()
+        .expect("the retained parent should still verify");
+}
+
+#[test]
+fn different_selectors_produce_different_view_digests() {
+    let summary = summarize(&fake(pe_report()));
+    let all = project(
+        &summary.parent,
+        &json!({"kind": "native-exports", "collection": "exports"}),
+    )
+    .expect("full page should project");
+    let none = project(
+        &summary.parent,
+        &json!({"kind": "native-exports", "collection": "exports", "names": []}),
+    )
+    .expect("empty name selection should project");
+    assert_eq!(none.normalized_result["items"], json!([]));
+    assert_ne!(
+        all.normalized_result["view_digest"],
+        none.normalized_result["view_digest"]
+    );
+}
+
+#[test]
+fn projection_rejects_invalid_selectors_and_foreign_parents() {
+    let summary = summarize(&fake(pe_report()));
+    for selector in [
+        json!({"kind": "bogus"}),
+        json!({"kind": "summary", "extra": true}),
+        json!({"kind": "native-exports", "collection": "exports", "fields": ["value"]}),
+    ] {
+        let error =
+            project(&summary.parent, &selector).expect_err("invalid selector should be rejected");
+        assert!(
+            matches!(error.kind(), AnalysisErrorKind::Input(_)),
+            "{selector} should be an input error"
+        );
+    }
+    let foreign = Evidence::create(
+        None,
+        &TEST_PROVIDER.to_evidence_provider(),
+        EvidenceObservation::new("inspect_byte_entropy", Map::new(), json!({})),
+    )
+    .expect("foreign Evidence should build");
+    let error = project(&foreign, &json!({"kind": "summary"}))
+        .expect_err("a foreign parent should be rejected");
+    assert!(matches!(error.kind(), AnalysisErrorKind::Input(_)));
+}
+
+#[test]
+fn projection_rejects_a_retained_parent_without_a_native_export_report() {
+    let parent = Evidence::create(
+        None,
+        &TEST_PROVIDER.to_evidence_provider(),
+        EvidenceObservation::new("inspect_native_exports", Map::new(), json!({})),
+    )
+    .expect("malformed Evidence should build");
+    let error = project(&parent, &json!({"kind": "summary"}))
+        .expect_err("a parent without a report should be rejected");
+    assert!(matches!(error.kind(), AnalysisErrorKind::Input(_)));
+}
+
+#[test]
+fn cancelled_projection_is_refused_before_building_evidence() {
+    let summary = summarize(&fake(pe_report()));
+    let signal = CancellationSignal::new();
+    signal.cancel();
+    let error = project_view(&summary.parent, &json!({"kind": "summary"}), &signal)
+        .expect_err("a cancelled projection should fail");
+    assert!(matches!(error.kind(), AnalysisErrorKind::Cancelled(_)));
+}
+
+#[test]
+fn cancellation_after_the_parent_is_built_keeps_the_complete_parent() {
+    let parent = summarize(&fake(pe_report())).parent;
+    let signal = CancellationSignal::new();
+    signal.cancel();
+    let error = summarize_retained(parent.clone(), &signal)
+        .expect_err("cancellation before the view is built should be reported");
+    assert!(matches!(error.kind(), AnalysisErrorKind::Cancelled(_)));
+    assert_eq!(
+        error.partial_observation(),
+        Some(&serde_json::to_value(&parent).expect("parent serializes")),
+        "the complete parent should be retained as the partial observation"
+    );
+}
+
+#[test]
+fn summarizing_a_retained_parent_matches_a_fresh_summary() {
+    let fresh = summarize(&fake(pe_report()));
+    let retained = summarize_retained(fresh.parent.clone(), &CancellationSignal::new())
+        .expect("a retained parent should summarize");
+    assert_eq!(retained.parent, fresh.parent);
+    assert_eq!(
+        retained.view.normalized_result,
+        fresh.view.normalized_result
+    );
+}
+
+#[test]
+fn late_cancellation_during_summary_keeps_the_completed_parent() {
+    let provider = FakeProvider {
+        report: pe_report(),
+        calls: Cell::new(0),
+        cancel_after_inspect: true,
+    };
+    let signal = CancellationSignal::new();
+    let error = NativeExportsService::new(&provider)
+        .inspect_summary(Some(&json!({"path": PATH})), &signal)
+        .expect_err("late cancellation should be reported");
+    assert!(matches!(error.kind(), AnalysisErrorKind::Cancelled(_)));
+    let observation = error
+        .partial_observation()
+        .expect("completed parent Evidence should be retained");
+    assert_eq!(observation["operation"], "inspect_native_exports");
+    assert_eq!(provider.calls.get(), 1);
 }

@@ -80,6 +80,7 @@ pub mod projection;
 pub mod settings;
 
 use std::fmt;
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
@@ -269,6 +270,7 @@ struct AnalysisErrorState {
     workflow_unknown_publication: Option<WorkflowUnknownPublication>,
     limit: Option<AnalysisSettingLimit>,
     cleanup_primary: Option<AnalysisError>,
+    cause: Option<Arc<dyn std::error::Error + Send + Sync>>,
     secondary_failures: Vec<AnalysisError>,
     cleanup: cleanup::CleanupState,
 }
@@ -281,10 +283,14 @@ impl fmt::Display for AnalysisError {
 
 impl std::error::Error for AnalysisError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.0
-            .cleanup_primary
-            .as_ref()
-            .map(|primary| primary as &(dyn std::error::Error + 'static))
+        match &self.0.cleanup_primary {
+            Some(primary) => Some(primary as &(dyn std::error::Error + 'static)),
+            None => self
+                .0
+                .cause
+                .as_deref()
+                .map(|cause| cause as &(dyn std::error::Error + 'static)),
+        }
     }
 }
 
@@ -335,6 +341,7 @@ impl AnalysisError {
             workflow_unknown_publication: None,
             limit: None,
             cleanup_primary: None,
+            cause: None,
             secondary_failures: Vec::new(),
             cleanup: cleanup::CleanupState::default(),
         }))
@@ -534,6 +541,18 @@ impl AnalysisError {
     #[must_use]
     pub fn with_limit(mut self, limit: AnalysisSettingLimit) -> Self {
         self.0.limit = Some(limit);
+        self
+    }
+
+    /// Retain the underlying typed failure as [`std::error::Error::source`].
+    ///
+    /// The cause is never projected; it only preserves the error chain.
+    #[must_use]
+    pub(crate) fn with_cause(
+        mut self,
+        cause: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        self.0.cause = Some(Arc::new(cause));
         self
     }
 

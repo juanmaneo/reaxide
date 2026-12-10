@@ -1,0 +1,3644 @@
+{
+  "upstream_commit": "1cc979c1046947f41be817803e73846ff5c244ab",
+  "cases": [
+    {
+      "case": "pe-complete/summary",
+      "result": {
+        "parent_evidence_id": "ev_e3a86da0550e392f703b199e9942eafde8b97738acd74be9d5279991a34be749",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "e3a86da0550e392f703b199e9942eafde8b97738acd74be9d5279991a34be749",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "summary",
+        "view": {
+          "kind": "summary"
+        },
+        "summary": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "pe",
+          "architecture": "amd64",
+          "bits": 64,
+          "export_directory": {
+            "rva": 4096,
+            "size": 256,
+            "dll_name": "fixture.dll",
+            "ordinal_base": 65536,
+            "timestamp": 0
+          },
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 3,
+            "exports": 4
+          },
+          "export_count": 4,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "coverage": {
+          "status": "complete-within-view",
+          "examined": 4,
+          "total": 4,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "pe-complete/default-exports",
+      "result": {
+        "parent_evidence_id": "ev_e3a86da0550e392f703b199e9942eafde8b97738acd74be9d5279991a34be749",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "e3a86da0550e392f703b199e9942eafde8b97738acd74be9d5279991a34be749",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 0,
+          "limit": 64,
+          "collection": "exports"
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "pe",
+          "architecture": "amd64",
+          "bits": 64,
+          "export_directory": {
+            "rva": 4096,
+            "size": 256,
+            "dll_name": "fixture.dll",
+            "ordinal_base": 65536,
+            "timestamp": 0
+          },
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 3,
+            "exports": 4
+          },
+          "export_count": 4,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "items": [
+          {
+            "name": "AliasA",
+            "ordinal": 65536,
+            "address": "0x180002000",
+            "forwarder": null,
+            "source_index": 0
+          },
+          {
+            "name": "AliasB",
+            "ordinal": 65536,
+            "address": "0x180002000",
+            "forwarder": null,
+            "source_index": 1
+          },
+          {
+            "name": "Forwarded",
+            "ordinal": 65537,
+            "address": null,
+            "forwarder": "other.Target",
+            "source_index": 2
+          },
+          {
+            "name": null,
+            "ordinal": 65538,
+            "address": "0x180002000",
+            "forwarder": null,
+            "source_index": 3
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 4,
+          "total": 4,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "pe-complete/offset-exports",
+      "result": {
+        "parent_evidence_id": "ev_e3a86da0550e392f703b199e9942eafde8b97738acd74be9d5279991a34be749",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "e3a86da0550e392f703b199e9942eafde8b97738acd74be9d5279991a34be749",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 1,
+          "limit": 1,
+          "collection": "exports"
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "pe",
+          "architecture": "amd64",
+          "bits": 64,
+          "export_directory": {
+            "rva": 4096,
+            "size": 256,
+            "dll_name": "fixture.dll",
+            "ordinal_base": 65536,
+            "timestamp": 0
+          },
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 3,
+            "exports": 4
+          },
+          "export_count": 4,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "items": [
+          {
+            "name": "AliasB",
+            "ordinal": 65536,
+            "address": "0x180002000",
+            "forwarder": null,
+            "source_index": 1
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 1,
+          "total": 4,
+          "next_offset": 2,
+          "exhausted": false
+        }
+      }
+    },
+    {
+      "case": "pe-complete/exact-name-page",
+      "result": {
+        "parent_evidence_id": "ev_e3a86da0550e392f703b199e9942eafde8b97738acd74be9d5279991a34be749",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "e3a86da0550e392f703b199e9942eafde8b97738acd74be9d5279991a34be749",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 1,
+          "limit": 1,
+          "collection": "exports",
+          "names": [
+            "same",
+            "café"
+          ],
+          "fields": [
+            "name"
+          ]
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "pe",
+          "architecture": "amd64",
+          "bits": 64,
+          "export_directory": {
+            "rva": 4096,
+            "size": 256,
+            "dll_name": "fixture.dll",
+            "ordinal_base": 65536,
+            "timestamp": 0
+          },
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 3,
+            "exports": 4
+          },
+          "export_count": 4,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "items": [],
+        "coverage": {
+          "status": "empty",
+          "examined": 0,
+          "total": 0,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "pe-complete/index-filter-empty-fields",
+      "result": {
+        "parent_evidence_id": "ev_e3a86da0550e392f703b199e9942eafde8b97738acd74be9d5279991a34be749",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "e3a86da0550e392f703b199e9942eafde8b97738acd74be9d5279991a34be749",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 0,
+          "limit": 64,
+          "collection": "exports",
+          "indices": [
+            3,
+            0,
+            3,
+            99
+          ],
+          "fields": []
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "pe",
+          "architecture": "amd64",
+          "bits": 64,
+          "export_directory": {
+            "rva": 4096,
+            "size": 256,
+            "dll_name": "fixture.dll",
+            "ordinal_base": 65536,
+            "timestamp": 0
+          },
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 3,
+            "exports": 4
+          },
+          "export_count": 4,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "items": [
+          {
+            "source_index": 0
+          },
+          {
+            "source_index": 3
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 2,
+          "total": 2,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "pe-complete/empty-name-filter",
+      "result": {
+        "parent_evidence_id": "ev_e3a86da0550e392f703b199e9942eafde8b97738acd74be9d5279991a34be749",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "e3a86da0550e392f703b199e9942eafde8b97738acd74be9d5279991a34be749",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 0,
+          "limit": 64,
+          "collection": "exports",
+          "names": []
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "pe",
+          "architecture": "amd64",
+          "bits": 64,
+          "export_directory": {
+            "rva": 4096,
+            "size": 256,
+            "dll_name": "fixture.dll",
+            "ordinal_base": 65536,
+            "timestamp": 0
+          },
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 3,
+            "exports": 4
+          },
+          "export_count": 4,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "items": [],
+        "coverage": {
+          "status": "empty",
+          "examined": 0,
+          "total": 0,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "pe-complete/safe-integer-extremes",
+      "result": {
+        "parent_evidence_id": "ev_e3a86da0550e392f703b199e9942eafde8b97738acd74be9d5279991a34be749",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "e3a86da0550e392f703b199e9942eafde8b97738acd74be9d5279991a34be749",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 9007199254740991,
+          "limit": 9007199254740991,
+          "collection": "exports"
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "pe",
+          "architecture": "amd64",
+          "bits": 64,
+          "export_directory": {
+            "rva": 4096,
+            "size": 256,
+            "dll_name": "fixture.dll",
+            "ordinal_base": 65536,
+            "timestamp": 0
+          },
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 3,
+            "exports": 4
+          },
+          "export_count": 4,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "items": [],
+        "coverage": {
+          "status": "empty",
+          "examined": 0,
+          "total": 4,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "pe-complete/issues-first-page",
+      "result": {
+        "parent_evidence_id": "ev_e3a86da0550e392f703b199e9942eafde8b97738acd74be9d5279991a34be749",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "e3a86da0550e392f703b199e9942eafde8b97738acd74be9d5279991a34be749",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 0,
+          "limit": 1,
+          "collection": "issues"
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "pe",
+          "architecture": "amd64",
+          "bits": 64,
+          "export_directory": {
+            "rva": 4096,
+            "size": 256,
+            "dll_name": "fixture.dll",
+            "ordinal_base": 65536,
+            "timestamp": 0
+          },
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 3,
+            "exports": 4
+          },
+          "export_count": 4,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "items": [],
+        "coverage": {
+          "status": "empty",
+          "examined": 0,
+          "total": 0,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "pe-complete/issues-filtered-page",
+      "result": {
+        "parent_evidence_id": "ev_e3a86da0550e392f703b199e9942eafde8b97738acd74be9d5279991a34be749",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "e3a86da0550e392f703b199e9942eafde8b97738acd74be9d5279991a34be749",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 1,
+          "limit": 1,
+          "collection": "issues",
+          "indices": [
+            2,
+            0,
+            99
+          ]
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "pe",
+          "architecture": "amd64",
+          "bits": 64,
+          "export_directory": {
+            "rva": 4096,
+            "size": 256,
+            "dll_name": "fixture.dll",
+            "ordinal_base": 65536,
+            "timestamp": 0
+          },
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 3,
+            "exports": 4
+          },
+          "export_count": 4,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "items": [],
+        "coverage": {
+          "status": "empty",
+          "examined": 0,
+          "total": 0,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-complete/summary",
+      "result": {
+        "parent_evidence_id": "ev_9a92af752b024b7df63d495eaeb2d9c5ad9c8922f84365f281741b7e863a56b5",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "9a92af752b024b7df63d495eaeb2d9c5ad9c8922f84365f281741b7e863a56b5",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "summary",
+        "view": {
+          "kind": "summary"
+        },
+        "summary": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "coverage": {
+          "status": "complete-within-view",
+          "examined": 5,
+          "total": 5,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-complete/default-exports",
+      "result": {
+        "parent_evidence_id": "ev_9a92af752b024b7df63d495eaeb2d9c5ad9c8922f84365f281741b7e863a56b5",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "9a92af752b024b7df63d495eaeb2d9c5ad9c8922f84365f281741b7e863a56b5",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 0,
+          "limit": 64,
+          "collection": "exports"
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "items": [
+          {
+            "name": "same",
+            "name_bytes_base64": null,
+            "name_utf8_decodable": true,
+            "value": "0x1234",
+            "size": "16",
+            "type": "function",
+            "binding": "global",
+            "visibility": "default",
+            "version": {
+              "index": 2,
+              "name": "V2",
+              "name_bytes_base64": null,
+              "name_utf8_decodable": true,
+              "hidden": false
+            },
+            "source_index": 0
+          },
+          {
+            "name": "other",
+            "name_bytes_base64": null,
+            "name_utf8_decodable": true,
+            "value": "0x1234",
+            "size": "16",
+            "type": "function",
+            "binding": "global",
+            "visibility": "default",
+            "version": null,
+            "source_index": 1
+          },
+          {
+            "name": "same",
+            "name_bytes_base64": null,
+            "name_utf8_decodable": true,
+            "value": "0x1234",
+            "size": "16",
+            "type": "function",
+            "binding": "global",
+            "visibility": "default",
+            "version": {
+              "index": 3,
+              "name": "V3",
+              "name_bytes_base64": null,
+              "name_utf8_decodable": true,
+              "hidden": true
+            },
+            "source_index": 2
+          },
+          {
+            "name": "café",
+            "name_bytes_base64": "Y2Fmw6k=",
+            "name_utf8_decodable": true,
+            "value": "0x1234",
+            "size": "16",
+            "type": "function",
+            "binding": "global",
+            "visibility": "default",
+            "version": null,
+            "source_index": 3
+          },
+          {
+            "name": "café",
+            "name_bytes_base64": "Y2Fm6Q==",
+            "name_utf8_decodable": false,
+            "value": "0x1234",
+            "size": "16",
+            "type": "function",
+            "binding": "global",
+            "visibility": "default",
+            "version": null,
+            "source_index": 4
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 5,
+          "total": 5,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-complete/offset-exports",
+      "result": {
+        "parent_evidence_id": "ev_9a92af752b024b7df63d495eaeb2d9c5ad9c8922f84365f281741b7e863a56b5",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "9a92af752b024b7df63d495eaeb2d9c5ad9c8922f84365f281741b7e863a56b5",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 1,
+          "limit": 1,
+          "collection": "exports"
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "items": [
+          {
+            "name": "other",
+            "name_bytes_base64": null,
+            "name_utf8_decodable": true,
+            "value": "0x1234",
+            "size": "16",
+            "type": "function",
+            "binding": "global",
+            "visibility": "default",
+            "version": null,
+            "source_index": 1
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 1,
+          "total": 5,
+          "next_offset": 2,
+          "exhausted": false
+        }
+      }
+    },
+    {
+      "case": "elf-complete/exact-name-page",
+      "result": {
+        "parent_evidence_id": "ev_9a92af752b024b7df63d495eaeb2d9c5ad9c8922f84365f281741b7e863a56b5",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "9a92af752b024b7df63d495eaeb2d9c5ad9c8922f84365f281741b7e863a56b5",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 1,
+          "limit": 1,
+          "collection": "exports",
+          "names": [
+            "same",
+            "café"
+          ],
+          "fields": [
+            "name"
+          ]
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "items": [
+          {
+            "name": "same",
+            "name_bytes_base64": null,
+            "name_utf8_decodable": true,
+            "source_index": 2
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 1,
+          "total": 3,
+          "next_offset": 2,
+          "exhausted": false
+        }
+      }
+    },
+    {
+      "case": "elf-complete/index-filter-empty-fields",
+      "result": {
+        "parent_evidence_id": "ev_9a92af752b024b7df63d495eaeb2d9c5ad9c8922f84365f281741b7e863a56b5",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "9a92af752b024b7df63d495eaeb2d9c5ad9c8922f84365f281741b7e863a56b5",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 0,
+          "limit": 64,
+          "collection": "exports",
+          "indices": [
+            3,
+            0,
+            3,
+            99
+          ],
+          "fields": []
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "items": [
+          {
+            "source_index": 0
+          },
+          {
+            "source_index": 3
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 2,
+          "total": 2,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-complete/empty-name-filter",
+      "result": {
+        "parent_evidence_id": "ev_9a92af752b024b7df63d495eaeb2d9c5ad9c8922f84365f281741b7e863a56b5",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "9a92af752b024b7df63d495eaeb2d9c5ad9c8922f84365f281741b7e863a56b5",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 0,
+          "limit": 64,
+          "collection": "exports",
+          "names": []
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "items": [],
+        "coverage": {
+          "status": "empty",
+          "examined": 0,
+          "total": 0,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-complete/safe-integer-extremes",
+      "result": {
+        "parent_evidence_id": "ev_9a92af752b024b7df63d495eaeb2d9c5ad9c8922f84365f281741b7e863a56b5",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "9a92af752b024b7df63d495eaeb2d9c5ad9c8922f84365f281741b7e863a56b5",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 9007199254740991,
+          "limit": 9007199254740991,
+          "collection": "exports"
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "items": [],
+        "coverage": {
+          "status": "empty",
+          "examined": 0,
+          "total": 5,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-complete/issues-first-page",
+      "result": {
+        "parent_evidence_id": "ev_9a92af752b024b7df63d495eaeb2d9c5ad9c8922f84365f281741b7e863a56b5",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "9a92af752b024b7df63d495eaeb2d9c5ad9c8922f84365f281741b7e863a56b5",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 0,
+          "limit": 1,
+          "collection": "issues"
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "items": [],
+        "coverage": {
+          "status": "empty",
+          "examined": 0,
+          "total": 0,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-complete/issues-filtered-page",
+      "result": {
+        "parent_evidence_id": "ev_9a92af752b024b7df63d495eaeb2d9c5ad9c8922f84365f281741b7e863a56b5",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "9a92af752b024b7df63d495eaeb2d9c5ad9c8922f84365f281741b7e863a56b5",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 1,
+          "limit": 1,
+          "collection": "issues",
+          "indices": [
+            2,
+            0,
+            99
+          ]
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "items": [],
+        "coverage": {
+          "status": "empty",
+          "examined": 0,
+          "total": 0,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-partial/summary",
+      "result": {
+        "parent_evidence_id": "ev_0b52d45786e7152e8469a279eff10e304796dc1d42ebecda5ee2ab26343576b2",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "0b52d45786e7152e8469a279eff10e304796dc1d42ebecda5ee2ab26343576b2",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [
+          "Export-table coverage is incomplete; no-match pages do not prove absence."
+        ],
+        "kind": "summary",
+        "view": {
+          "kind": "summary"
+        },
+        "summary": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "partial",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 3,
+          "limitation_count": 3
+        },
+        "coverage": {
+          "status": "complete-within-view",
+          "examined": 5,
+          "total": 5,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-partial/default-exports",
+      "result": {
+        "parent_evidence_id": "ev_0b52d45786e7152e8469a279eff10e304796dc1d42ebecda5ee2ab26343576b2",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "0b52d45786e7152e8469a279eff10e304796dc1d42ebecda5ee2ab26343576b2",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [
+          "Export-table coverage is incomplete; no-match pages do not prove absence."
+        ],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 0,
+          "limit": 64,
+          "collection": "exports"
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "partial",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 3,
+          "limitation_count": 3
+        },
+        "items": [
+          {
+            "name": "same",
+            "name_bytes_base64": null,
+            "name_utf8_decodable": true,
+            "value": "0x1234",
+            "size": "16",
+            "type": "function",
+            "binding": "global",
+            "visibility": "default",
+            "version": {
+              "index": 2,
+              "name": "V2",
+              "name_bytes_base64": null,
+              "name_utf8_decodable": true,
+              "hidden": false
+            },
+            "source_index": 0
+          },
+          {
+            "name": "other",
+            "name_bytes_base64": null,
+            "name_utf8_decodable": true,
+            "value": "0x1234",
+            "size": "16",
+            "type": "function",
+            "binding": "global",
+            "visibility": "default",
+            "version": null,
+            "source_index": 1
+          },
+          {
+            "name": "same",
+            "name_bytes_base64": null,
+            "name_utf8_decodable": true,
+            "value": "0x1234",
+            "size": "16",
+            "type": "function",
+            "binding": "global",
+            "visibility": "default",
+            "version": {
+              "index": 3,
+              "name": "V3",
+              "name_bytes_base64": null,
+              "name_utf8_decodable": true,
+              "hidden": true
+            },
+            "source_index": 2
+          },
+          {
+            "name": "café",
+            "name_bytes_base64": "Y2Fmw6k=",
+            "name_utf8_decodable": true,
+            "value": "0x1234",
+            "size": "16",
+            "type": "function",
+            "binding": "global",
+            "visibility": "default",
+            "version": null,
+            "source_index": 3
+          },
+          {
+            "name": "café",
+            "name_bytes_base64": "Y2Fm6Q==",
+            "name_utf8_decodable": false,
+            "value": "0x1234",
+            "size": "16",
+            "type": "function",
+            "binding": "global",
+            "visibility": "default",
+            "version": null,
+            "source_index": 4
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 5,
+          "total": 5,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-partial/offset-exports",
+      "result": {
+        "parent_evidence_id": "ev_0b52d45786e7152e8469a279eff10e304796dc1d42ebecda5ee2ab26343576b2",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "0b52d45786e7152e8469a279eff10e304796dc1d42ebecda5ee2ab26343576b2",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [
+          "Export-table coverage is incomplete; no-match pages do not prove absence."
+        ],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 1,
+          "limit": 1,
+          "collection": "exports"
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "partial",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 3,
+          "limitation_count": 3
+        },
+        "items": [
+          {
+            "name": "other",
+            "name_bytes_base64": null,
+            "name_utf8_decodable": true,
+            "value": "0x1234",
+            "size": "16",
+            "type": "function",
+            "binding": "global",
+            "visibility": "default",
+            "version": null,
+            "source_index": 1
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 1,
+          "total": 5,
+          "next_offset": 2,
+          "exhausted": false
+        }
+      }
+    },
+    {
+      "case": "elf-partial/exact-name-page",
+      "result": {
+        "parent_evidence_id": "ev_0b52d45786e7152e8469a279eff10e304796dc1d42ebecda5ee2ab26343576b2",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "0b52d45786e7152e8469a279eff10e304796dc1d42ebecda5ee2ab26343576b2",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [
+          "Export-table coverage is incomplete; no-match pages do not prove absence."
+        ],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 1,
+          "limit": 1,
+          "collection": "exports",
+          "names": [
+            "same",
+            "café"
+          ],
+          "fields": [
+            "name"
+          ]
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "partial",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 3,
+          "limitation_count": 3
+        },
+        "items": [
+          {
+            "name": "same",
+            "name_bytes_base64": null,
+            "name_utf8_decodable": true,
+            "source_index": 2
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 1,
+          "total": 3,
+          "next_offset": 2,
+          "exhausted": false
+        }
+      }
+    },
+    {
+      "case": "elf-partial/index-filter-empty-fields",
+      "result": {
+        "parent_evidence_id": "ev_0b52d45786e7152e8469a279eff10e304796dc1d42ebecda5ee2ab26343576b2",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "0b52d45786e7152e8469a279eff10e304796dc1d42ebecda5ee2ab26343576b2",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [
+          "Export-table coverage is incomplete; no-match pages do not prove absence."
+        ],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 0,
+          "limit": 64,
+          "collection": "exports",
+          "indices": [
+            3,
+            0,
+            3,
+            99
+          ],
+          "fields": []
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "partial",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 3,
+          "limitation_count": 3
+        },
+        "items": [
+          {
+            "source_index": 0
+          },
+          {
+            "source_index": 3
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 2,
+          "total": 2,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-partial/empty-name-filter",
+      "result": {
+        "parent_evidence_id": "ev_0b52d45786e7152e8469a279eff10e304796dc1d42ebecda5ee2ab26343576b2",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "0b52d45786e7152e8469a279eff10e304796dc1d42ebecda5ee2ab26343576b2",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [
+          "Export-table coverage is incomplete; no-match pages do not prove absence."
+        ],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 0,
+          "limit": 64,
+          "collection": "exports",
+          "names": []
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "partial",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 3,
+          "limitation_count": 3
+        },
+        "items": [],
+        "coverage": {
+          "status": "empty",
+          "examined": 0,
+          "total": 0,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-partial/safe-integer-extremes",
+      "result": {
+        "parent_evidence_id": "ev_0b52d45786e7152e8469a279eff10e304796dc1d42ebecda5ee2ab26343576b2",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "0b52d45786e7152e8469a279eff10e304796dc1d42ebecda5ee2ab26343576b2",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [
+          "Export-table coverage is incomplete; no-match pages do not prove absence."
+        ],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 9007199254740991,
+          "limit": 9007199254740991,
+          "collection": "exports"
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "partial",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 3,
+          "limitation_count": 3
+        },
+        "items": [],
+        "coverage": {
+          "status": "empty",
+          "examined": 0,
+          "total": 5,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-partial/issues-first-page",
+      "result": {
+        "parent_evidence_id": "ev_0b52d45786e7152e8469a279eff10e304796dc1d42ebecda5ee2ab26343576b2",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "0b52d45786e7152e8469a279eff10e304796dc1d42ebecda5ee2ab26343576b2",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [
+          "Export-table coverage is incomplete; no-match pages do not prove absence."
+        ],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 0,
+          "limit": 1,
+          "collection": "issues"
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "partial",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 3,
+          "limitation_count": 3
+        },
+        "items": [
+          {
+            "code": "table_unavailable",
+            "location": null,
+            "message": "Unobserved table",
+            "source_index": 0
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 1,
+          "total": 3,
+          "next_offset": 1,
+          "exhausted": false
+        }
+      }
+    },
+    {
+      "case": "elf-partial/issues-filtered-page",
+      "result": {
+        "parent_evidence_id": "ev_0b52d45786e7152e8469a279eff10e304796dc1d42ebecda5ee2ab26343576b2",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "0b52d45786e7152e8469a279eff10e304796dc1d42ebecda5ee2ab26343576b2",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [
+          "Export-table coverage is incomplete; no-match pages do not prove absence."
+        ],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 1,
+          "limit": 1,
+          "collection": "issues",
+          "indices": [
+            2,
+            0,
+            99
+          ]
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "partial",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 3,
+          "limitation_count": 3
+        },
+        "items": [
+          {
+            "code": "version_unresolved",
+            "location": "0x34",
+            "message": "Unresolved version",
+            "source_index": 2
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 1,
+          "total": 2,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "pe-unsupported/summary",
+      "result": {
+        "parent_evidence_id": "ev_ce519291d1c2b19d78110291db70c49ff679b531737a8cb4906f82e3d8b76645",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "ce519291d1c2b19d78110291db70c49ff679b531737a8cb4906f82e3d8b76645",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [
+          "Incomplete"
+        ],
+        "kind": "summary",
+        "view": {
+          "kind": "summary"
+        },
+        "summary": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "pe",
+          "architecture": "amd64",
+          "bits": 64,
+          "export_directory": {
+            "rva": 4096,
+            "size": 256,
+            "dll_name": "fixture.dll",
+            "ordinal_base": 65536,
+            "timestamp": 0
+          },
+          "coverage": {
+            "status": "unsupported",
+            "reason": "Incomplete",
+            "examined_entries": 3,
+            "exports": 4
+          },
+          "export_count": 4,
+          "issue_count": 3,
+          "limitation_count": 3
+        },
+        "coverage": {
+          "status": "complete-within-view",
+          "examined": 4,
+          "total": 4,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "pe-unsupported/default-exports",
+      "result": {
+        "parent_evidence_id": "ev_ce519291d1c2b19d78110291db70c49ff679b531737a8cb4906f82e3d8b76645",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "ce519291d1c2b19d78110291db70c49ff679b531737a8cb4906f82e3d8b76645",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [
+          "Incomplete"
+        ],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 0,
+          "limit": 64,
+          "collection": "exports"
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "pe",
+          "architecture": "amd64",
+          "bits": 64,
+          "export_directory": {
+            "rva": 4096,
+            "size": 256,
+            "dll_name": "fixture.dll",
+            "ordinal_base": 65536,
+            "timestamp": 0
+          },
+          "coverage": {
+            "status": "unsupported",
+            "reason": "Incomplete",
+            "examined_entries": 3,
+            "exports": 4
+          },
+          "export_count": 4,
+          "issue_count": 3,
+          "limitation_count": 3
+        },
+        "items": [
+          {
+            "name": "AliasA",
+            "ordinal": 65536,
+            "address": "0x180002000",
+            "forwarder": null,
+            "source_index": 0
+          },
+          {
+            "name": "AliasB",
+            "ordinal": 65536,
+            "address": "0x180002000",
+            "forwarder": null,
+            "source_index": 1
+          },
+          {
+            "name": "Forwarded",
+            "ordinal": 65537,
+            "address": null,
+            "forwarder": "other.Target",
+            "source_index": 2
+          },
+          {
+            "name": null,
+            "ordinal": 65538,
+            "address": "0x180002000",
+            "forwarder": null,
+            "source_index": 3
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 4,
+          "total": 4,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "pe-unsupported/offset-exports",
+      "result": {
+        "parent_evidence_id": "ev_ce519291d1c2b19d78110291db70c49ff679b531737a8cb4906f82e3d8b76645",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "ce519291d1c2b19d78110291db70c49ff679b531737a8cb4906f82e3d8b76645",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [
+          "Incomplete"
+        ],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 1,
+          "limit": 1,
+          "collection": "exports"
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "pe",
+          "architecture": "amd64",
+          "bits": 64,
+          "export_directory": {
+            "rva": 4096,
+            "size": 256,
+            "dll_name": "fixture.dll",
+            "ordinal_base": 65536,
+            "timestamp": 0
+          },
+          "coverage": {
+            "status": "unsupported",
+            "reason": "Incomplete",
+            "examined_entries": 3,
+            "exports": 4
+          },
+          "export_count": 4,
+          "issue_count": 3,
+          "limitation_count": 3
+        },
+        "items": [
+          {
+            "name": "AliasB",
+            "ordinal": 65536,
+            "address": "0x180002000",
+            "forwarder": null,
+            "source_index": 1
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 1,
+          "total": 4,
+          "next_offset": 2,
+          "exhausted": false
+        }
+      }
+    },
+    {
+      "case": "pe-unsupported/exact-name-page",
+      "result": {
+        "parent_evidence_id": "ev_ce519291d1c2b19d78110291db70c49ff679b531737a8cb4906f82e3d8b76645",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "ce519291d1c2b19d78110291db70c49ff679b531737a8cb4906f82e3d8b76645",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [
+          "Incomplete"
+        ],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 1,
+          "limit": 1,
+          "collection": "exports",
+          "names": [
+            "same",
+            "café"
+          ],
+          "fields": [
+            "name"
+          ]
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "pe",
+          "architecture": "amd64",
+          "bits": 64,
+          "export_directory": {
+            "rva": 4096,
+            "size": 256,
+            "dll_name": "fixture.dll",
+            "ordinal_base": 65536,
+            "timestamp": 0
+          },
+          "coverage": {
+            "status": "unsupported",
+            "reason": "Incomplete",
+            "examined_entries": 3,
+            "exports": 4
+          },
+          "export_count": 4,
+          "issue_count": 3,
+          "limitation_count": 3
+        },
+        "items": [],
+        "coverage": {
+          "status": "empty",
+          "examined": 0,
+          "total": 0,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "pe-unsupported/index-filter-empty-fields",
+      "result": {
+        "parent_evidence_id": "ev_ce519291d1c2b19d78110291db70c49ff679b531737a8cb4906f82e3d8b76645",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "ce519291d1c2b19d78110291db70c49ff679b531737a8cb4906f82e3d8b76645",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [
+          "Incomplete"
+        ],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 0,
+          "limit": 64,
+          "collection": "exports",
+          "indices": [
+            3,
+            0,
+            3,
+            99
+          ],
+          "fields": []
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "pe",
+          "architecture": "amd64",
+          "bits": 64,
+          "export_directory": {
+            "rva": 4096,
+            "size": 256,
+            "dll_name": "fixture.dll",
+            "ordinal_base": 65536,
+            "timestamp": 0
+          },
+          "coverage": {
+            "status": "unsupported",
+            "reason": "Incomplete",
+            "examined_entries": 3,
+            "exports": 4
+          },
+          "export_count": 4,
+          "issue_count": 3,
+          "limitation_count": 3
+        },
+        "items": [
+          {
+            "source_index": 0
+          },
+          {
+            "source_index": 3
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 2,
+          "total": 2,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "pe-unsupported/empty-name-filter",
+      "result": {
+        "parent_evidence_id": "ev_ce519291d1c2b19d78110291db70c49ff679b531737a8cb4906f82e3d8b76645",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "ce519291d1c2b19d78110291db70c49ff679b531737a8cb4906f82e3d8b76645",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [
+          "Incomplete"
+        ],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 0,
+          "limit": 64,
+          "collection": "exports",
+          "names": []
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "pe",
+          "architecture": "amd64",
+          "bits": 64,
+          "export_directory": {
+            "rva": 4096,
+            "size": 256,
+            "dll_name": "fixture.dll",
+            "ordinal_base": 65536,
+            "timestamp": 0
+          },
+          "coverage": {
+            "status": "unsupported",
+            "reason": "Incomplete",
+            "examined_entries": 3,
+            "exports": 4
+          },
+          "export_count": 4,
+          "issue_count": 3,
+          "limitation_count": 3
+        },
+        "items": [],
+        "coverage": {
+          "status": "empty",
+          "examined": 0,
+          "total": 0,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "pe-unsupported/safe-integer-extremes",
+      "result": {
+        "parent_evidence_id": "ev_ce519291d1c2b19d78110291db70c49ff679b531737a8cb4906f82e3d8b76645",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "ce519291d1c2b19d78110291db70c49ff679b531737a8cb4906f82e3d8b76645",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [
+          "Incomplete"
+        ],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 9007199254740991,
+          "limit": 9007199254740991,
+          "collection": "exports"
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "pe",
+          "architecture": "amd64",
+          "bits": 64,
+          "export_directory": {
+            "rva": 4096,
+            "size": 256,
+            "dll_name": "fixture.dll",
+            "ordinal_base": 65536,
+            "timestamp": 0
+          },
+          "coverage": {
+            "status": "unsupported",
+            "reason": "Incomplete",
+            "examined_entries": 3,
+            "exports": 4
+          },
+          "export_count": 4,
+          "issue_count": 3,
+          "limitation_count": 3
+        },
+        "items": [],
+        "coverage": {
+          "status": "empty",
+          "examined": 0,
+          "total": 4,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "pe-unsupported/issues-first-page",
+      "result": {
+        "parent_evidence_id": "ev_ce519291d1c2b19d78110291db70c49ff679b531737a8cb4906f82e3d8b76645",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "ce519291d1c2b19d78110291db70c49ff679b531737a8cb4906f82e3d8b76645",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [
+          "Incomplete"
+        ],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 0,
+          "limit": 1,
+          "collection": "issues"
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "pe",
+          "architecture": "amd64",
+          "bits": 64,
+          "export_directory": {
+            "rva": 4096,
+            "size": 256,
+            "dll_name": "fixture.dll",
+            "ordinal_base": 65536,
+            "timestamp": 0
+          },
+          "coverage": {
+            "status": "unsupported",
+            "reason": "Incomplete",
+            "examined_entries": 3,
+            "exports": 4
+          },
+          "export_count": 4,
+          "issue_count": 3,
+          "limitation_count": 3
+        },
+        "items": [
+          {
+            "code": "table_unavailable",
+            "location": null,
+            "message": "Unobserved table",
+            "source_index": 0
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 1,
+          "total": 3,
+          "next_offset": 1,
+          "exhausted": false
+        }
+      }
+    },
+    {
+      "case": "pe-unsupported/issues-filtered-page",
+      "result": {
+        "parent_evidence_id": "ev_ce519291d1c2b19d78110291db70c49ff679b531737a8cb4906f82e3d8b76645",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "ce519291d1c2b19d78110291db70c49ff679b531737a8cb4906f82e3d8b76645",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [
+          "Incomplete"
+        ],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 1,
+          "limit": 1,
+          "collection": "issues",
+          "indices": [
+            2,
+            0,
+            99
+          ]
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "pe",
+          "architecture": "amd64",
+          "bits": 64,
+          "export_directory": {
+            "rva": 4096,
+            "size": 256,
+            "dll_name": "fixture.dll",
+            "ordinal_base": 65536,
+            "timestamp": 0
+          },
+          "coverage": {
+            "status": "unsupported",
+            "reason": "Incomplete",
+            "examined_entries": 3,
+            "exports": 4
+          },
+          "export_count": 4,
+          "issue_count": 3,
+          "limitation_count": 3
+        },
+        "items": [
+          {
+            "code": "version_unresolved",
+            "location": "0x34",
+            "message": "Unresolved version",
+            "source_index": 2
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 1,
+          "total": 2,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-bounded-limitations/summary",
+      "result": {
+        "parent_evidence_id": "ev_526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Shared limitation.",
+          "a",
+          "",
+          "𐀀",
+          "1 additional limitations omitted from this view; consult source parent Evidence ev_526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5 for the complete list (the caller-supplied record, or its retaining session)."
+        ],
+        "unknowns": [],
+        "kind": "summary",
+        "view": {
+          "kind": "summary"
+        },
+        "summary": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 4
+        },
+        "coverage": {
+          "status": "complete-within-view",
+          "examined": 5,
+          "total": 5,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-bounded-limitations/default-exports",
+      "result": {
+        "parent_evidence_id": "ev_526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Shared limitation.",
+          "a",
+          "",
+          "𐀀",
+          "1 additional limitations omitted from this view; consult source parent Evidence ev_526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5 for the complete list (the caller-supplied record, or its retaining session)."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 0,
+          "limit": 64,
+          "collection": "exports"
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 4
+        },
+        "items": [
+          {
+            "name": "same",
+            "name_bytes_base64": null,
+            "name_utf8_decodable": true,
+            "value": "0x1234",
+            "size": "16",
+            "type": "function",
+            "binding": "global",
+            "visibility": "default",
+            "version": {
+              "index": 2,
+              "name": "V2",
+              "name_bytes_base64": null,
+              "name_utf8_decodable": true,
+              "hidden": false
+            },
+            "source_index": 0
+          },
+          {
+            "name": "other",
+            "name_bytes_base64": null,
+            "name_utf8_decodable": true,
+            "value": "0x1234",
+            "size": "16",
+            "type": "function",
+            "binding": "global",
+            "visibility": "default",
+            "version": null,
+            "source_index": 1
+          },
+          {
+            "name": "same",
+            "name_bytes_base64": null,
+            "name_utf8_decodable": true,
+            "value": "0x1234",
+            "size": "16",
+            "type": "function",
+            "binding": "global",
+            "visibility": "default",
+            "version": {
+              "index": 3,
+              "name": "V3",
+              "name_bytes_base64": null,
+              "name_utf8_decodable": true,
+              "hidden": true
+            },
+            "source_index": 2
+          },
+          {
+            "name": "café",
+            "name_bytes_base64": "Y2Fmw6k=",
+            "name_utf8_decodable": true,
+            "value": "0x1234",
+            "size": "16",
+            "type": "function",
+            "binding": "global",
+            "visibility": "default",
+            "version": null,
+            "source_index": 3
+          },
+          {
+            "name": "café",
+            "name_bytes_base64": "Y2Fm6Q==",
+            "name_utf8_decodable": false,
+            "value": "0x1234",
+            "size": "16",
+            "type": "function",
+            "binding": "global",
+            "visibility": "default",
+            "version": null,
+            "source_index": 4
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 5,
+          "total": 5,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-bounded-limitations/offset-exports",
+      "result": {
+        "parent_evidence_id": "ev_526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Shared limitation.",
+          "a",
+          "",
+          "𐀀",
+          "1 additional limitations omitted from this view; consult source parent Evidence ev_526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5 for the complete list (the caller-supplied record, or its retaining session)."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 1,
+          "limit": 1,
+          "collection": "exports"
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 4
+        },
+        "items": [
+          {
+            "name": "other",
+            "name_bytes_base64": null,
+            "name_utf8_decodable": true,
+            "value": "0x1234",
+            "size": "16",
+            "type": "function",
+            "binding": "global",
+            "visibility": "default",
+            "version": null,
+            "source_index": 1
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 1,
+          "total": 5,
+          "next_offset": 2,
+          "exhausted": false
+        }
+      }
+    },
+    {
+      "case": "elf-bounded-limitations/exact-name-page",
+      "result": {
+        "parent_evidence_id": "ev_526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Shared limitation.",
+          "a",
+          "",
+          "𐀀",
+          "1 additional limitations omitted from this view; consult source parent Evidence ev_526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5 for the complete list (the caller-supplied record, or its retaining session)."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 1,
+          "limit": 1,
+          "collection": "exports",
+          "names": [
+            "same",
+            "café"
+          ],
+          "fields": [
+            "name"
+          ]
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 4
+        },
+        "items": [
+          {
+            "name": "same",
+            "name_bytes_base64": null,
+            "name_utf8_decodable": true,
+            "source_index": 2
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 1,
+          "total": 3,
+          "next_offset": 2,
+          "exhausted": false
+        }
+      }
+    },
+    {
+      "case": "elf-bounded-limitations/index-filter-empty-fields",
+      "result": {
+        "parent_evidence_id": "ev_526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Shared limitation.",
+          "a",
+          "",
+          "𐀀",
+          "1 additional limitations omitted from this view; consult source parent Evidence ev_526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5 for the complete list (the caller-supplied record, or its retaining session)."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 0,
+          "limit": 64,
+          "collection": "exports",
+          "indices": [
+            3,
+            0,
+            3,
+            99
+          ],
+          "fields": []
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 4
+        },
+        "items": [
+          {
+            "source_index": 0
+          },
+          {
+            "source_index": 3
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 2,
+          "total": 2,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-bounded-limitations/empty-name-filter",
+      "result": {
+        "parent_evidence_id": "ev_526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Shared limitation.",
+          "a",
+          "",
+          "𐀀",
+          "1 additional limitations omitted from this view; consult source parent Evidence ev_526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5 for the complete list (the caller-supplied record, or its retaining session)."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 0,
+          "limit": 64,
+          "collection": "exports",
+          "names": []
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 4
+        },
+        "items": [],
+        "coverage": {
+          "status": "empty",
+          "examined": 0,
+          "total": 0,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-bounded-limitations/safe-integer-extremes",
+      "result": {
+        "parent_evidence_id": "ev_526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Shared limitation.",
+          "a",
+          "",
+          "𐀀",
+          "1 additional limitations omitted from this view; consult source parent Evidence ev_526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5 for the complete list (the caller-supplied record, or its retaining session)."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 9007199254740991,
+          "limit": 9007199254740991,
+          "collection": "exports"
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 4
+        },
+        "items": [],
+        "coverage": {
+          "status": "empty",
+          "examined": 0,
+          "total": 5,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-bounded-limitations/issues-first-page",
+      "result": {
+        "parent_evidence_id": "ev_526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Shared limitation.",
+          "a",
+          "",
+          "𐀀",
+          "1 additional limitations omitted from this view; consult source parent Evidence ev_526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5 for the complete list (the caller-supplied record, or its retaining session)."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 0,
+          "limit": 1,
+          "collection": "issues"
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 4
+        },
+        "items": [],
+        "coverage": {
+          "status": "empty",
+          "examined": 0,
+          "total": 0,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-bounded-limitations/issues-filtered-page",
+      "result": {
+        "parent_evidence_id": "ev_526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Shared limitation.",
+          "a",
+          "",
+          "𐀀",
+          "1 additional limitations omitted from this view; consult source parent Evidence ev_526f0448a629eb555c0263a3ac4d9c7c5f65ede35348e30971d3d9f0b6ac7ef5 for the complete list (the caller-supplied record, or its retaining session)."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 1,
+          "limit": 1,
+          "collection": "issues",
+          "indices": [
+            2,
+            0,
+            99
+          ]
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 4
+        },
+        "items": [],
+        "coverage": {
+          "status": "empty",
+          "examined": 0,
+          "total": 0,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-unknown-version/summary",
+      "result": {
+        "parent_evidence_id": "ev_260941745d3c4db2b0f2828fcf1e251333cd4d349d510e4d8665f240dbdc4be1",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "260941745d3c4db2b0f2828fcf1e251333cd4d349d510e4d8665f240dbdc4be1",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "summary",
+        "view": {
+          "kind": "summary"
+        },
+        "summary": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "coverage": {
+          "status": "complete-within-view",
+          "examined": 5,
+          "total": 5,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-unknown-version/default-exports",
+      "result": {
+        "parent_evidence_id": "ev_260941745d3c4db2b0f2828fcf1e251333cd4d349d510e4d8665f240dbdc4be1",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "260941745d3c4db2b0f2828fcf1e251333cd4d349d510e4d8665f240dbdc4be1",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 0,
+          "limit": 64,
+          "collection": "exports"
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "items": [
+          {
+            "name": "same",
+            "name_bytes_base64": null,
+            "name_utf8_decodable": true,
+            "value": "0x1234",
+            "size": "16",
+            "type": "function",
+            "binding": "global",
+            "visibility": "default",
+            "version": "unknown",
+            "source_index": 0
+          },
+          {
+            "name": "other",
+            "name_bytes_base64": null,
+            "name_utf8_decodable": true,
+            "value": "0x1234",
+            "size": "16",
+            "type": "function",
+            "binding": "global",
+            "visibility": "default",
+            "version": null,
+            "source_index": 1
+          },
+          {
+            "name": "same",
+            "name_bytes_base64": null,
+            "name_utf8_decodable": true,
+            "value": "0x1234",
+            "size": "16",
+            "type": "function",
+            "binding": "global",
+            "visibility": "default",
+            "version": {
+              "index": 3,
+              "name": "V3",
+              "name_bytes_base64": null,
+              "name_utf8_decodable": true,
+              "hidden": true
+            },
+            "source_index": 2
+          },
+          {
+            "name": "café",
+            "name_bytes_base64": "Y2Fmw6k=",
+            "name_utf8_decodable": true,
+            "value": "0x1234",
+            "size": "16",
+            "type": "function",
+            "binding": "global",
+            "visibility": "default",
+            "version": null,
+            "source_index": 3
+          },
+          {
+            "name": "café",
+            "name_bytes_base64": "Y2Fm6Q==",
+            "name_utf8_decodable": false,
+            "value": "0x1234",
+            "size": "16",
+            "type": "function",
+            "binding": "global",
+            "visibility": "default",
+            "version": null,
+            "source_index": 4
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 5,
+          "total": 5,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-unknown-version/offset-exports",
+      "result": {
+        "parent_evidence_id": "ev_260941745d3c4db2b0f2828fcf1e251333cd4d349d510e4d8665f240dbdc4be1",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "260941745d3c4db2b0f2828fcf1e251333cd4d349d510e4d8665f240dbdc4be1",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 1,
+          "limit": 1,
+          "collection": "exports"
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "items": [
+          {
+            "name": "other",
+            "name_bytes_base64": null,
+            "name_utf8_decodable": true,
+            "value": "0x1234",
+            "size": "16",
+            "type": "function",
+            "binding": "global",
+            "visibility": "default",
+            "version": null,
+            "source_index": 1
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 1,
+          "total": 5,
+          "next_offset": 2,
+          "exhausted": false
+        }
+      }
+    },
+    {
+      "case": "elf-unknown-version/exact-name-page",
+      "result": {
+        "parent_evidence_id": "ev_260941745d3c4db2b0f2828fcf1e251333cd4d349d510e4d8665f240dbdc4be1",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "260941745d3c4db2b0f2828fcf1e251333cd4d349d510e4d8665f240dbdc4be1",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 1,
+          "limit": 1,
+          "collection": "exports",
+          "names": [
+            "same",
+            "café"
+          ],
+          "fields": [
+            "name"
+          ]
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "items": [
+          {
+            "name": "same",
+            "name_bytes_base64": null,
+            "name_utf8_decodable": true,
+            "source_index": 2
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 1,
+          "total": 3,
+          "next_offset": 2,
+          "exhausted": false
+        }
+      }
+    },
+    {
+      "case": "elf-unknown-version/index-filter-empty-fields",
+      "result": {
+        "parent_evidence_id": "ev_260941745d3c4db2b0f2828fcf1e251333cd4d349d510e4d8665f240dbdc4be1",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "260941745d3c4db2b0f2828fcf1e251333cd4d349d510e4d8665f240dbdc4be1",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 0,
+          "limit": 64,
+          "collection": "exports",
+          "indices": [
+            3,
+            0,
+            3,
+            99
+          ],
+          "fields": []
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "items": [
+          {
+            "source_index": 0
+          },
+          {
+            "source_index": 3
+          }
+        ],
+        "coverage": {
+          "status": "page",
+          "examined": 2,
+          "total": 2,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-unknown-version/empty-name-filter",
+      "result": {
+        "parent_evidence_id": "ev_260941745d3c4db2b0f2828fcf1e251333cd4d349d510e4d8665f240dbdc4be1",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "260941745d3c4db2b0f2828fcf1e251333cd4d349d510e4d8665f240dbdc4be1",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 0,
+          "limit": 64,
+          "collection": "exports",
+          "names": []
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "items": [],
+        "coverage": {
+          "status": "empty",
+          "examined": 0,
+          "total": 0,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-unknown-version/safe-integer-extremes",
+      "result": {
+        "parent_evidence_id": "ev_260941745d3c4db2b0f2828fcf1e251333cd4d349d510e4d8665f240dbdc4be1",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "260941745d3c4db2b0f2828fcf1e251333cd4d349d510e4d8665f240dbdc4be1",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 9007199254740991,
+          "limit": 9007199254740991,
+          "collection": "exports"
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "items": [],
+        "coverage": {
+          "status": "empty",
+          "examined": 0,
+          "total": 5,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-unknown-version/issues-first-page",
+      "result": {
+        "parent_evidence_id": "ev_260941745d3c4db2b0f2828fcf1e251333cd4d349d510e4d8665f240dbdc4be1",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "260941745d3c4db2b0f2828fcf1e251333cd4d349d510e4d8665f240dbdc4be1",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 0,
+          "limit": 1,
+          "collection": "issues"
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "items": [],
+        "coverage": {
+          "status": "empty",
+          "examined": 0,
+          "total": 0,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    },
+    {
+      "case": "elf-unknown-version/issues-filtered-page",
+      "result": {
+        "parent_evidence_id": "ev_260941745d3c4db2b0f2828fcf1e251333cd4d349d510e4d8665f240dbdc4be1",
+        "parent_operation": "inspect_native_exports",
+        "parent_digest": "260941745d3c4db2b0f2828fcf1e251333cd4d349d510e4d8665f240dbdc4be1",
+        "artifact": {
+          "path": "/fixtures/exports",
+          "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb"
+        },
+        "limitations": [
+          "Parent limitation.",
+          "Report limitation.",
+          "Shared limitation."
+        ],
+        "unknowns": [],
+        "kind": "native-exports",
+        "view": {
+          "kind": "native-exports",
+          "offset": 1,
+          "limit": 1,
+          "collection": "issues",
+          "indices": [
+            2,
+            0,
+            99
+          ]
+        },
+        "exports": {
+          "artifact": {
+            "path": "/fixtures/exports",
+            "sha256": "580aeec748ea6bc962395f42847cc1401841d30b4b34d33f74886ac46640f9bb",
+            "bytes": 2048
+          },
+          "format": "elf",
+          "architecture": "amd64",
+          "bits": 64,
+          "byte_order": "little",
+          "coverage": {
+            "status": "complete",
+            "reason": null,
+            "examined_entries": 6,
+            "exports": 5
+          },
+          "export_count": 5,
+          "issue_count": 0,
+          "limitation_count": 3
+        },
+        "items": [],
+        "coverage": {
+          "status": "empty",
+          "examined": 0,
+          "total": 0,
+          "next_offset": null,
+          "exhausted": true
+        }
+      }
+    }
+  ]
+}

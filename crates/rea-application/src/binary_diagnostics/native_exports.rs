@@ -8,17 +8,18 @@ use std::path::Path;
 use rea_domain::cancellation::CancellationSignal;
 use rea_domain::error::{AnalysisError, InputIssue, InputIssueReason, ResourceKind};
 use rea_domain::evidence::{
-    BinaryArchitecture, Evidence, EvidenceLocation, EvidenceObservation, EvidenceSubjectTarget,
-    SubjectFormat,
+    BinaryArchitecture, Confidence, Evidence, EvidenceLocation, EvidenceObservation,
+    EvidenceSubjectTarget, SubjectFormat,
 };
 use rea_domain::native::native_exports::{
     ElfExport, ElfExportVersion, InspectNativeExportsInput, MAX_NATIVE_EXPORT_RETAINED_TEXT_BYTES,
     MAX_NATIVE_EXPORT_ROWS, NativeExportIssue, NativeExports, NativeExportsCoverage,
     NativeExportsCoverageStatus, PeExport,
 };
-use rea_domain::providers::ProviderIdentity;
+use rea_domain::native_exports_view::{NativeExportsView, project_native_exports_view};
+use rea_domain::providers::{ANALYSIS_VIEW_PROVIDER, ProviderIdentity};
 use rea_native::NativeExportsProvider;
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 use crate::evidence::complete_provider_evidence;
 
@@ -75,6 +76,111 @@ impl NativeExportsPort for NativeExportsProvider {
     }
 }
 
+/// Complete parent Evidence and its linked summary view.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RetainedNativeExportsSummary {
+    /// Complete Evidence to retain for subsequent projections.
+    pub parent: Evidence,
+    /// Summary Evidence linked to the parent.
+    pub view: Evidence,
+}
+
+/// Project a selector over retained native-export Evidence without reopening the artifact.
+///
+/// # Errors
+/// Returns an error for cancellation, invalid selectors or parent Evidence, or Evidence creation.
+pub fn project_view(
+    parent: &Evidence,
+    raw_view: &Value,
+    signal: &CancellationSignal,
+) -> Result<Evidence, AnalysisError> {
+    const VIEW_OPERATION: &str = "inspect_analysis_view";
+    if signal.is_cancelled() {
+        return Err(AnalysisError::cancelled(VIEW_OPERATION));
+    }
+    let view = NativeExportsView::parse(raw_view)?;
+    let mut projection = project_native_exports_view(parent, &view)?;
+    let digest = rea_domain::json::canonical_digest(&projection.result).to_string();
+    let Some(result) = projection.result.as_object_mut() else {
+        return Err(AnalysisError::evidence_integrity(
+            "Native export projection is not an object.",
+        ));
+    };
+    result.insert("view_digest".to_owned(), json!(digest));
+    let Some(subject) = parent.subject.as_ref() else {
+        return Err(AnalysisError::evidence_integrity(
+            "Native export parent has no artifact subject.",
+        ));
+    };
+    let target = EvidenceSubjectTarget {
+        path: subject.local_path.clone(),
+        sha256: subject.digest.sha256,
+        format: subject.format,
+        architecture: subject.architecture,
+    };
+    let parameters = Map::from_iter([
+        (
+            "parent_evidence_id".to_owned(),
+            json!(parent.evidence_id.to_string()),
+        ),
+        ("view".to_owned(), view.normalized()),
+    ]);
+    let mut observation = EvidenceObservation::new(VIEW_OPERATION, parameters, projection.result);
+    observation.predicate_type = Some("rea.analysis-view".to_owned());
+    observation.confidence = match parent.confidence {
+        Confidence::Inferred => Confidence::Inferred,
+        Confidence::Observed | Confidence::Derived => Confidence::Derived,
+    };
+    observation.authority = parent.authority;
+    observation.environment = parent.environment.clone();
+    observation.limitations = projection.limitations;
+    observation.locations = vec![EvidenceLocation::ArtifactPath {
+        path: subject.local_path.clone(),
+    }];
+    observation.evidence_links.push(parent.evidence_id);
+    let evidence = Evidence::create(
+        Some(&target),
+        &ANALYSIS_VIEW_PROVIDER.to_evidence_provider(),
+        observation,
+    )
+    .map_err(|error| AnalysisError::evidence_integrity(error.to_string()))?;
+    complete_provider_evidence(evidence, signal)
+}
+
+/// Link a summary view to a retained parent without reopening the artifact.
+///
+/// # Errors
+/// Returns an error for cancellation, projection, or Evidence creation failures.
+/// On failure the complete parent becomes the partial observation unless the
+/// failure already carries one, which is kept.
+pub fn summarize_retained(
+    parent: Evidence,
+    signal: &CancellationSignal,
+) -> Result<RetainedNativeExportsSummary, AnalysisError> {
+    match project_view(&parent, &json!({"kind": "summary"}), signal) {
+        Ok(view) => Ok(RetainedNativeExportsSummary { parent, view }),
+        Err(error) => Err(retain_parent(error, &parent)),
+    }
+}
+
+fn retain_parent(mut error: AnalysisError, parent: &Evidence) -> AnalysisError {
+    match serde_json::to_value(parent) {
+        Ok(observation) => {
+            error.retain_partial_observation(observation);
+            error
+        }
+        Err(source) => {
+            error.retain_secondary_failure(
+                AnalysisError::evidence_integrity(format!(
+                    "Native export parent could not be serialized: {source}"
+                )),
+                None,
+            );
+            error
+        }
+    }
+}
+
 /// The `inspect_native_exports` workflow over one provider.
 #[derive(Debug, Clone, Default)]
 pub struct NativeExportsService<P = NativeExportsProvider> {
@@ -85,6 +191,19 @@ impl<P: NativeExportsPort> NativeExportsService<P> {
     /// A service over `provider`.
     pub fn new(provider: P) -> Self {
         Self { provider }
+    }
+
+    /// Inspect once and return complete parent Evidence and its linked summary.
+    ///
+    /// # Errors
+    /// Returns an error if inspection, projection, Evidence creation, or cancellation fails.
+    pub fn inspect_summary(
+        &self,
+        raw: Option<&Value>,
+        signal: &CancellationSignal,
+    ) -> Result<RetainedNativeExportsSummary, AnalysisError> {
+        let parent = self.inspect(raw, signal)?;
+        summarize_retained(parent, signal)
     }
 
     /// Validate caller arguments, run the provider, and record Evidence.

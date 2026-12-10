@@ -31,7 +31,7 @@ Implemented local workflows (compatibility with REA is still incomplete):
 | ELF notes | `rea inspect-elf-notes PATH` | `inspect_elf_notes` | `PT_NOTE`/`SHT_NOTE` owners and types, GNU build-id and ABI-tag fields |
 | Flattened devicetree | `rea inspect-devicetree PATH` | `inspect_devicetree` | FDT v16/v17 headers, reservations, nodes, bounded property previews and selected derivations; summary views are not exposed |
 | Linux kernel modules | `rea inspect-kernel-module PATH` | `inspect_kernel_module` | `.modinfo`, `__versions`, `__ksymtab*`, init/exit text and appended signature trailer; compressed containers are recognized, not decoded |
-| Native exports | `rea inspect-native-exports PATH` | `inspect_native_exports` | PE and ELF export tables, coverage and Evidence; summary views are not exposed |
+| Native exports | `rea inspect-native-exports PATH` | `inspect_native_exports`, `inspect_analysis_view` | PE and ELF export tables, coverage and Evidence; MCP supports retained summaries and paged export/issue views (up to eight parents per session) |
 | PE imports | `rea inspect-pe-imports PATH` | `inspect_pe_imports` | Standard and delay-load imports plus pefile-compatible imphash when coverage permits |
 | PE load configuration | `rea inspect-pe-load-config PATH` | `inspect_pe_load_config` | TLS callbacks and sized load-config fields; complete output only |
 | PE resources | `rea inspect-pe-resources PATH` | `inspect_pe_resources` | Bounded resource tree, payload ranges and hashes, and icon-group candidates |
@@ -50,8 +50,8 @@ The CLI currently exposes 17 non-MCP commands; the stdio server exposes 20
 MCP tools. Both share the implemented inspection workflows. Evidence, stable
 identity-checked reads, bounded input admission, Kuna process supervision, and
 typed error projection are shared foundations. REA's full command catalog,
-provider registry, general retained-analysis views beyond the byte-entropy
-summary, and side-effectful workflows are not yet implemented.
+provider registry, general retained-analysis views beyond byte entropy and
+native exports, and side-effectful workflows are not yet implemented.
 
 ## Quick start
 
@@ -117,10 +117,11 @@ Static readers do not execute the target. Kuna commands run the caller-supplied
 local executable against a private staged input, leaving the original artifact
 untouched. MCP caches each Kuna inventory for one stdio session while the
 selected path and stable input digest remain unchanged. Byte entropy supports a
-same-session summary view over retained parent Evidence; its retention is capped
-at eight parents per session. Other retained-view paging and side-effectful
-execution, injection and mutation workflows are not yet implemented; target
-execution remains gated on verified containment.
+same-session summary view, while native exports support summary and paged export
+or issue views over retained parent Evidence; each family retains at most eight
+parents per session. Other retained-view paging and side-effectful execution,
+injection and mutation workflows are not yet implemented; target execution
+remains gated on verified containment.
 
 ## Design
 
