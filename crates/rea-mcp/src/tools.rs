@@ -32,7 +32,10 @@ use rea_application::erlang::beam::{
     BeamService, OPERATION as BEAM_OPERATION, RetainedBeamSummary,
     project_view as project_beam_view,
 };
-use rea_application::go::binary::GoBinaryService;
+use rea_application::go::binary::{
+    GoBinaryService, OPERATION as GO_BINARY_OPERATION, RetainedGoBinarySummary,
+    project_view as project_go_view,
+};
 use rea_application::kuna::procedures::KunaProcedureService;
 use rea_application::kuna::strings::KunaStringService;
 use rea_application::rust::binary::RustBinaryService;
@@ -151,6 +154,7 @@ pub(crate) struct ToolSession {
     byte_entropy_evidence: HashMap<EvidenceId, RetainedByteEntropyEvidence>,
     native_exports_evidence: HashMap<EvidenceId, Evidence>,
     beam_evidence: HashMap<EvidenceId, Evidence>,
+    go_evidence: HashMap<EvidenceId, Evidence>,
     kuna_procedures: Option<KunaProcedureService>,
     kuna_strings: Option<KunaStringService>,
 }
@@ -163,6 +167,22 @@ impl ToolSession {
             BYTE_ENTROPY_OPERATION,
             "byte-entropy",
         )
+    }
+
+    fn ensure_go_capacity(&self) -> Result<(), AnalysisError> {
+        check_capacity(&self.go_evidence, None, GO_BINARY_OPERATION, "Go")
+    }
+
+    fn retain_go(&mut self, retained: RetainedGoBinarySummary) -> Result<Evidence, AnalysisError> {
+        let evidence_id = retained.parent.evidence_id;
+        check_capacity(
+            &self.go_evidence,
+            Some(evidence_id),
+            GO_BINARY_OPERATION,
+            "Go",
+        )?;
+        self.go_evidence.insert(evidence_id, retained.parent);
+        Ok(retained.view)
     }
 
     fn ensure_beam_capacity(&self) -> Result<(), AnalysisError> {
@@ -456,7 +476,7 @@ const TOOLS: [Tool; 20] = [
     },
     Tool {
         name: "inspect_analysis_view",
-        description: "Project a view of Evidence retained during this MCP session by inspect_byte_entropy, inspect_native_exports or inspect_erlang_beam with detail: summary. Byte-entropy sources support the summary view. Native-exports sources support the summary view and paged exports or issues views selected by offset, limit, indices, and for exports also names and fields; no-match pages do not prove absence when coverage is incomplete. BEAM sources also support paged atoms, exports, imports, lambdas and chunks selected by names, indices and fields; imports additionally support modules. Other analysis-view source and selector families remain unavailable.",
+        description: "Project a view of Evidence retained during this MCP session by inspect_byte_entropy, inspect_native_exports, inspect_erlang_beam or inspect_go_binary with detail: summary. Go sources support summary and paged dependencies or settings with exact paths or keys, indices and fields; runtime dependency coverage remains unknown. Byte-entropy sources support the summary view. Native-exports sources support the summary view and paged exports or issues views selected by offset, limit, indices, and for exports also names and fields; no-match pages do not prove absence when coverage is incomplete. BEAM sources also support paged atoms, exports, imports, lambdas and chunks selected by names, indices and fields; imports additionally support modules. Other analysis-view source and selector families remain unavailable.",
         path_description: "",
         integers: &[],
         architecture: false,
@@ -641,7 +661,7 @@ const TOOLS: [Tool; 20] = [
     },
     Tool {
         name: "inspect_go_binary",
-        description: "Inspect embedded Go compiler, module and build settings in one explicit local ELF, PE, thin Mach-O or caller-selected universal Mach-O slice. Reads stable bytes without installing Go, opening a disassembler, executing the target, writing temporary files or accessing the network. Preserves the original artifact identity and file-relative build-info ranges; absent metadata does not establish that the image is not Go.",
+        description: "Inspect embedded Go compiler, module and build settings in one explicit local ELF, PE, thin Mach-O or caller-selected universal Mach-O slice. Reads stable bytes without installing Go, opening a disassembler, executing the target, writing temporary files or accessing the network. Preserves the original artifact identity and file-relative build-info ranges; absent metadata does not establish that the image is not Go. Summary detail retains the complete parent for same-session summary and Go dependency or setting pages; at most eight Go parents are retained.",
         path_description: "Absolute filesystem path to a Go executable or library",
         integers: &[],
         architecture: true,
@@ -935,6 +955,9 @@ fn run_analysis_view(
             None,
         ));
     };
+    if let Some(parent) = session.go_evidence.get(&evidence_id) {
+        return project_go_view(parent, view_value, signal);
+    }
     if let Some(parent) = session.beam_evidence.get(&evidence_id) {
         return project_beam_view(parent, view_value, signal);
     }
@@ -1117,9 +1140,19 @@ fn run_electron_fuses(
 fn run_go_binary(
     arguments: Option<&Value>,
     signal: &CancellationSignal,
-    _session: &mut ToolSession,
+    session: &mut ToolSession,
 ) -> Result<Evidence, AnalysisError> {
-    GoBinaryService::new(GoBinaryProvider).inspect(arguments, signal)
+    let detail_mode = detail(arguments, GO_BINARY_OPERATION)?;
+    let analysis_arguments = without_detail(arguments);
+    let service = GoBinaryService::new(GoBinaryProvider);
+    match detail_mode {
+        Detail::Complete => service.inspect(analysis_arguments.as_deref(), signal),
+        Detail::Summary => {
+            session.ensure_go_capacity()?;
+            let summary = service.inspect_summary(analysis_arguments.as_deref(), signal)?;
+            session.retain_go(summary)
+        }
+    }
 }
 
 fn run_rust_binary(
@@ -1227,6 +1260,25 @@ fn tool_result(structured: Value, is_error: bool) -> Value {
 fn analysis_view_schema() -> Value {
     let mut schema = NativeExportsView::schema();
     if let Some(variants) = schema.get_mut("anyOf").and_then(Value::as_array_mut) {
+        for (collection, filter, fields) in [
+            (
+                "dependencies",
+                "paths",
+                &["path", "version", "sum", "replacement"][..],
+            ),
+            ("settings", "keys", &["key", "value"][..]),
+        ] {
+            let mut properties = json!({
+                "kind": {"type": "string", "const": "go"},
+                "collection": {"type": "string", "const": collection},
+                "offset": {"type": "integer", "minimum": 0, "maximum": MAX_SAFE_INTEGER, "default": 0},
+                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_SAFE_INTEGER, "default": 64},
+                "indices": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": MAX_SAFE_INTEGER}},
+                "fields": {"type": "array", "items": {"type": "string", "enum": fields}}
+            });
+            properties[filter] = json!({"type": "array", "items": {"type": "string"}});
+            variants.push(json!({"type": "object", "properties": properties, "required": ["kind", "collection"], "additionalProperties": false}));
+        }
         for (collection, fields) in [
             ("atoms", &["index", "name"][..]),
             ("exports", &["function_index", "function", "arity", "label"]),
@@ -1284,7 +1336,7 @@ fn input_schema(tool: &Tool) -> Value {
                         "evidence_id": {
                             "type": "string",
                             "pattern": "^ev_[0-9a-f]{64}$",
-                            "description": "Byte-entropy, native-exports or BEAM parent Evidence ID retained in this MCP session",
+                            "description": "Byte-entropy, native-exports, BEAM or Go parent Evidence ID retained in this MCP session",
                         },
                     },
                     "required": ["kind", "evidence_id"],
@@ -1330,7 +1382,10 @@ fn input_schema(tool: &Tool) -> Value {
             }),
         );
     }
-    if matches!(tool.name, "inspect_native_exports" | "inspect_erlang_beam") {
+    if matches!(
+        tool.name,
+        "inspect_native_exports" | "inspect_erlang_beam" | "inspect_go_binary"
+    ) {
         properties.insert(
             "detail".into(),
             json!({

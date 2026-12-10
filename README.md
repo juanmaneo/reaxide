@@ -39,7 +39,7 @@ Implemented local workflows (compatibility with REA is still incomplete):
 | Binary hardening | `rea inspect-binary-hardening PATH` | `inspect_binary_hardening` | ELF, PE, thin/universal Mach-O observations; protection claims remain evidence-limited |
 | Byte entropy | `rea inspect-byte-entropy PATH` | `inspect_byte_entropy`, `inspect_analysis_view` | File and selected-window Shannon entropy; MCP summary returns the ten longest classified runs and retains the complete parent for same-session reprojection (up to eight parents) |
 | Erlang BEAM | `rea inspect-erlang-beam PATH` | `inspect_erlang_beam`, `inspect_analysis_view` | Bounded IFF chunks and decoded tables; MCP supports retained summaries and paged atom, export, import, lambda and chunk views (up to eight parents per session) |
-| Go metadata | `rea inspect-go-binary PATH` | `inspect_go_binary` | Embedded compiler, module and build settings; summary and pages are not exposed |
+| Go metadata | `rea inspect-go-binary PATH` | `inspect_go_binary`, `inspect_analysis_view` | Embedded compiler, module and build settings; MCP supports retained summaries and paged dependency/settings views (up to eight parents per session) |
 | Rust metadata | `rea inspect-rust-binary PATH` | `inspect_rust_binary` | Embedded cargo-auditable package metadata and dependency relationships |
 | Kuna function decompile | `rea decompile PATH ADDRESS` | — | One Kuna pseudocode result bound to the input; numeric-address selector only, without project-export context |
 | Kuna strings | `rea search PATH PATTERN --kind strings` | `list_strings`, `search_strings` | Bounded inventory, exact-address selection and literal/regex search |
@@ -51,7 +51,7 @@ MCP tools. Both share the implemented inspection workflows. Evidence, stable
 identity-checked reads, bounded input admission, Kuna process supervision, and
 typed error projection are shared foundations. REA's full command catalog,
 provider registry, general retained-analysis views beyond byte entropy, native
-exports and Erlang BEAM, and side-effectful workflows are not yet implemented.
+exports, Erlang BEAM and Go metadata, and side-effectful workflows are not yet implemented.
 
 ## Quick start
 
@@ -117,7 +117,7 @@ Static readers do not execute the target. Kuna commands run the caller-supplied
 local executable against a private staged input, leaving the original artifact
 untouched. MCP caches each Kuna inventory for one stdio session while the
 selected path and stable input digest remain unchanged. Byte entropy supports a
-same-session summary view, while native exports and Erlang BEAM support summary
+same-session summary view, while native exports, Erlang BEAM and Go metadata support summary
 and paged table views over retained parent Evidence; each family retains at most
 eight parents per session. Other retained-view paging and side-effectful execution,
 injection and mutation workflows are not yet implemented; target execution

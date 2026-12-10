@@ -6,7 +6,9 @@ use std::cell::Cell;
 #[cfg(target_os = "linux")]
 use std::fs;
 
-use rea_application::go::binary::{GoBinaryPort, GoBinaryService};
+use rea_application::go::binary::{
+    GoBinaryPort, GoBinaryService, project_view, summarize_retained,
+};
 use rea_domain::cancellation::CancellationSignal;
 use rea_domain::error::{AnalysisError, AnalysisErrorKind};
 use rea_domain::evidence::Evidence;
@@ -19,6 +21,69 @@ use rea_domain::providers::{GO_BINARY_PROVIDER, ProviderIdentity};
 #[cfg(target_os = "linux")]
 use rea_native::GoBinaryProvider;
 use serde_json::json;
+
+#[test]
+fn retained_go_summary_and_empty_pages_are_linked() {
+    let fake = FakeProvider {
+        report: report("/tmp/go-program"),
+        calls: Cell::new(0),
+        cancel_on_inspect: false,
+    };
+    let signal = CancellationSignal::new();
+    let retained = GoBinaryService::new(&fake)
+        .inspect_summary(Some(&json!({"path":"/tmp/go-program"})), &signal)
+        .unwrap();
+    retained.parent.verify().unwrap();
+    retained.view.verify().unwrap();
+    assert_eq!(
+        retained.view.evidence_links,
+        vec![retained.parent.evidence_id]
+    );
+    assert_eq!(
+        retained.view.normalized_result["source_coverage"]["build_info_available"],
+        false
+    );
+    let page = project_view(
+        &retained.parent,
+        &json!({"kind":"go", "collection":"settings"}),
+        &signal,
+    )
+    .unwrap();
+    page.verify().unwrap();
+    assert_eq!(page.normalized_result["page"]["rows"], json!([]));
+    assert_eq!(page.normalized_result["view"]["limit"], 64);
+    assert!(
+        project_view(
+            &retained.parent,
+            &json!({"kind":"go", "collection":"settings", "fields":["path"]}),
+            &signal
+        )
+        .is_err()
+    );
+    for selector in [
+        json!({"kind":"summary", "offset":0}),
+        json!({"kind":"go", "collection":"settings", "limit":0}),
+        json!({"kind":"go", "collection":"dependencies", "indices":[-1]}),
+        json!({"kind":"go", "collection":"settings", "keys":null}),
+    ] {
+        assert!(matches!(
+            project_view(&retained.parent, &selector, &signal)
+                .unwrap_err()
+                .kind(),
+            AnalysisErrorKind::Input(_)
+        ));
+    }
+    let mut tampered = retained.parent.clone();
+    tampered.normalized_result["architecture"] = json!("arm64");
+    assert!(project_view(&tampered, &json!({"kind":"summary"}), &signal).is_err());
+    assert_eq!(fake.calls.get(), 1);
+    signal.cancel();
+    let error = summarize_retained(retained.parent.clone(), &signal).unwrap_err();
+    assert_eq!(
+        error.partial_observation().unwrap()["evidence_id"],
+        retained.parent.evidence_id.to_string()
+    );
+}
 
 fn valid_build_info() -> GoBuildInfo {
     GoBuildInfo {

@@ -913,6 +913,97 @@ fn tools_list_advertises_byte_entropy_and_beam_members_with_their_admitted_range
 }
 
 #[test]
+fn go_retained_views_are_advertised_and_projected() {
+    let catalog = exchange_one(json!({"jsonrpc":"2.0", "id":1, "method":"tools/list"}));
+    let tools = catalog["result"]["tools"].as_array().unwrap();
+    let go = tools
+        .iter()
+        .find(|tool| tool["name"] == "inspect_go_binary")
+        .unwrap();
+    assert_eq!(
+        go["inputSchema"]["properties"]["detail"]["enum"],
+        json!(["complete", "summary"])
+    );
+    let views = tools
+        .iter()
+        .find(|tool| tool["name"] == "inspect_analysis_view")
+        .unwrap();
+    let variants = views["inputSchema"]["properties"]["view"]["anyOf"]
+        .as_array()
+        .unwrap();
+    for collection in ["dependencies", "settings"] {
+        assert!(
+            variants
+                .iter()
+                .any(|v| v["properties"]["kind"]["const"] == "go"
+                    && v["properties"]["collection"]["const"] == collection)
+        );
+    }
+
+    let (_dir, path) = write_fixture("go-image");
+    let path = path.to_str().unwrap();
+    let complete = exchange_one(call(1, "inspect_go_binary", json!({"path": path})));
+    let parent = &result_of(&complete)["structuredContent"];
+    assert_eq!(parent["operation"], "inspect_go_binary", "{complete}");
+    let source = json!({"kind":"retained-evidence", "evidence_id":parent["evidence_id"]});
+    let responses = exchange(&[
+        call(
+            2,
+            "inspect_go_binary",
+            json!({"path":path,"detail":"summary"}),
+        ),
+        call(
+            3,
+            "inspect_analysis_view",
+            json!({"source":source,"view":{"kind":"summary"}}),
+        ),
+        call(
+            4,
+            "inspect_analysis_view",
+            json!({"source":source,"view":{"kind":"go","collection":"dependencies","paths":[],"fields":[]}}),
+        ),
+        call(
+            5,
+            "inspect_analysis_view",
+            json!({"source":source,"view":{"kind":"go","collection":"settings","keys":[],"fields":["value"]}}),
+        ),
+        call(
+            6,
+            "inspect_analysis_view",
+            json!({"source":source,"view":{"kind":"go","collection":"settings","fields":["bad"]}}),
+        ),
+    ]);
+    for response in &responses[..4] {
+        let result = result_of(response);
+        assert!(result.get("isError").is_none(), "{result}");
+        let evidence: Evidence =
+            serde_json::from_value(result["structuredContent"].clone()).unwrap();
+        evidence.verify().unwrap();
+        assert_eq!(
+            evidence.normalized_result["parent_evidence_id"],
+            parent["evidence_id"]
+        );
+    }
+    let summary = &result_of(&responses[0])["structuredContent"]["normalized_result"];
+    assert_eq!(summary["summary"]["build_info"], Value::Null);
+    assert_eq!(
+        summary["source_coverage"],
+        json!({
+            "build_info_available": false,
+            "module_parse_complete": null,
+            "runtime_dependencies": "unknown",
+        })
+    );
+    for response in &responses[2..4] {
+        assert_eq!(
+            result_of(response)["structuredContent"]["normalized_result"]["page"]["rows"],
+            json!([])
+        );
+    }
+    assert_eq!(result_of(&responses[4])["isError"], true);
+}
+
+#[test]
 fn tools_call_profiles_byte_entropy_and_returns_artifact_bound_evidence() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("blob");
