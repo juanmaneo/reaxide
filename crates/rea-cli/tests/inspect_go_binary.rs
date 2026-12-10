@@ -2,12 +2,17 @@
 
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
+#[cfg(target_os = "linux")]
 use std::fs;
+#[cfg(target_os = "linux")]
 use std::process::{Command, Output};
 
+#[cfg(target_os = "linux")]
 use rea_domain::evidence::Evidence;
+#[cfg(target_os = "linux")]
 use serde_json::Value;
 
+#[cfg(target_os = "linux")]
 fn rea(arguments: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rea"))
         .args(arguments)
@@ -15,6 +20,7 @@ fn rea(arguments: &[&str]) -> Output {
         .unwrap()
 }
 
+#[cfg(target_os = "linux")]
 fn document(output: &Output, code: i32) -> Value {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(code), "stderr: {stderr}");

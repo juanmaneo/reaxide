@@ -22,12 +22,13 @@ use framing::Frame;
 /// is returned; a failed request is a JSON-RPC error response, not an `Err`.
 pub fn serve<R: BufRead, W: Write>(mut input: R, mut output: W) -> io::Result<()> {
     let mut message = Vec::new();
+    let mut session = tools::ToolSession::default();
     loop {
         let maybe_response = match framing::read_frame(&mut input, &mut message)? {
             Frame::End => return Ok(()),
             Frame::Oversized => Some(protocol::oversized_response()),
             Frame::Message if message.iter().all(u8::is_ascii_whitespace) => None,
-            Frame::Message => protocol::handle(&message),
+            Frame::Message => protocol::handle(&message, &mut session),
         };
         if let Some(response) = maybe_response {
             serde_json::to_writer(&mut output, &response)?;

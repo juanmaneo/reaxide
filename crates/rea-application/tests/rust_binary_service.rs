@@ -3,6 +3,7 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use std::cell::Cell;
+#[cfg(target_os = "linux")]
 use std::fs;
 
 use rea_application::rust::binary::{RustBinaryPort, RustBinaryService};
@@ -15,6 +16,7 @@ use rea_domain::rust_binary::{
     InspectRustBinaryInput, RustAuditableMetadata, RustBinary, RustBinaryByteOrder,
     RustBinaryFormat, RustBinarySelectedSlice, RustDependencyEdge,
 };
+#[cfg(target_os = "linux")]
 use rea_native::RustBinaryProvider;
 use serde_json::{Value, json};
 

@@ -17,6 +17,7 @@ pub fn run(arguments: &InspectPeLoadConfigArguments, controls: OutputControls) -
         operation: OPERATION,
         path: &arguments.path,
         text_options: &[],
+        boolean_options: &[],
         options: &[
             ("max_file_bytes", &arguments.max_file_bytes),
             ("max_callbacks", &arguments.max_callbacks),

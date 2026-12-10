@@ -18,6 +18,7 @@ pub fn run(arguments: &InspectByteEntropyArguments, controls: OutputControls) ->
         operation: OPERATION,
         path: &arguments.path,
         text_options: &[],
+        boolean_options: &[],
         options: &[
             ("block_size", &arguments.block_size),
             ("offset", &arguments.offset),

@@ -17,6 +17,7 @@ pub fn run(arguments: &InspectNativeExportsArguments, controls: OutputControls) 
         operation: OPERATION,
         path: &arguments.path,
         text_options: &[],
+        boolean_options: &[],
         options: &[("max_file_bytes", &arguments.max_file_bytes)],
     };
     evidence_command::run(&selection, controls, |raw, signal| {

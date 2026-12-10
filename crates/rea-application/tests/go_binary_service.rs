@@ -3,6 +3,7 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use std::cell::Cell;
+#[cfg(target_os = "linux")]
 use std::fs;
 
 use rea_application::go::binary::{GoBinaryPort, GoBinaryService};
@@ -15,6 +16,7 @@ use rea_domain::go_binary::{
 };
 use rea_domain::native::elf::InspectedArtifact;
 use rea_domain::providers::{GO_BINARY_PROVIDER, ProviderIdentity};
+#[cfg(target_os = "linux")]
 use rea_native::GoBinaryProvider;
 use serde_json::json;
 

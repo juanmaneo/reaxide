@@ -354,8 +354,10 @@ dependencies = [
  "rea-native",
  "rea-process",
  "rea-test-fixtures",
+ "regex",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
 ]
 
@@ -413,6 +415,7 @@ name = "rea-mcp"
 version = "0.0.0"
 dependencies = [
  "rea-application",
+ "rea-config",
  "rea-domain",
  "rea-native",
  "rea-test-fixtures",

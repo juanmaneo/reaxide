@@ -4,15 +4,56 @@
 // Test assertions use `expect` and `panic` by design; they are the failure messages.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::io::{self, Write};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use rea_domain::cancellation::CancellationSignal;
-use rea_process::{BoundedCommandFailureReason, run_bounded_command};
+use rea_process::{
+    BoundedCommandFailureReason, run_bounded_command, run_bounded_command_with_stdout,
+};
 
 const GENEROUS_BUDGET: usize = 1024;
 const BOUNDED_RUNTIME: Duration = Duration::from_secs(20);
+
+#[derive(Clone)]
+struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+
+impl Write for SharedWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self.0.lock() {
+            Ok(mut captured) => {
+                captured.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            Err(_) => Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "test output sink was poisoned",
+            )),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct FailingWriter;
+
+impl Write for FailingWriter {
+    fn write(&mut self, _bytes: &[u8]) -> io::Result<usize> {
+        Err(io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "test output sink refused bytes",
+        ))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 #[test]
 fn drains_successful_output_within_the_retention_budget() {
@@ -79,6 +120,106 @@ fn rejects_output_overflow_without_retaining_more_than_the_budget() {
 }
 
 #[test]
+fn streams_stdout_to_a_sink_and_retains_only_bounded_stderr() {
+    let retained = Arc::new(Mutex::new(Vec::new()));
+    let sink = SharedWriter(Arc::clone(&retained));
+    let mut command = Command::new("sh");
+    command.args(["-c", "printf out; printf err >&2"]);
+
+    let output = run_bounded_command_with_stdout(
+        &mut command,
+        &CancellationSignal::new(),
+        Duration::from_secs(10),
+        GENEROUS_BUDGET,
+        GENEROUS_BUDGET,
+        sink,
+    )
+    .expect("a small successful streamed command should complete");
+
+    assert!(
+        output.stdout.is_empty(),
+        "streamed stdout should not be retained twice"
+    );
+    assert_eq!(
+        output.stderr, b"err",
+        "stderr should remain available as diagnostics"
+    );
+    assert_eq!(
+        output.stdout_bytes, 3,
+        "streamed stdout bytes should be counted"
+    );
+    assert_eq!(
+        *retained
+            .lock()
+            .expect("test output mutex should remain available"),
+        b"out",
+        "the sink should receive the complete stdout stream",
+    );
+    assert!(
+        output.cleanup_complete,
+        "the child and readers should be joined"
+    );
+}
+
+#[test]
+fn streamed_stdout_overflow_is_bounded_and_terminates_the_child() {
+    let budget = 100;
+    let retained = Arc::new(Mutex::new(Vec::new()));
+    let sink = SharedWriter(Arc::clone(&retained));
+    let mut command = Command::new("sh");
+    command.args(["-c", "head -c 4096 /dev/zero"]);
+
+    let failure = run_bounded_command_with_stdout(
+        &mut command,
+        &CancellationSignal::new(),
+        Duration::from_secs(10),
+        budget,
+        GENEROUS_BUDGET,
+        sink,
+    )
+    .expect_err("streamed stdout beyond its cap should fail");
+
+    assert!(
+        matches!(failure.reason, BoundedCommandFailureReason::OutputLimit),
+        "overflow should be reported as OutputLimit, got {:?}",
+        failure.reason
+    );
+    assert!(
+        retained
+            .lock()
+            .expect("test output mutex should remain available")
+            .len()
+            <= budget,
+        "the sink must not receive bytes beyond its configured budget"
+    );
+    assert!(failure.output.stdout_bytes > budget as u64);
+    assert!(failure.output.exceeded_limit);
+    assert!(failure.output.cleanup_complete);
+}
+
+#[test]
+fn streamed_stdout_sink_failures_are_reported_as_read_failures() {
+    let mut command = Command::new("sh");
+    command.args(["-c", "printf out"]);
+
+    let failure = run_bounded_command_with_stdout(
+        &mut command,
+        &CancellationSignal::new(),
+        Duration::from_secs(10),
+        GENEROUS_BUDGET,
+        GENEROUS_BUDGET,
+        FailingWriter,
+    )
+    .expect_err("a failed stdout sink must not be swallowed");
+
+    assert!(
+        matches!(failure.reason, BoundedCommandFailureReason::Read(_)),
+        "sink errors should retain their typed read-failure boundary"
+    );
+    assert!(failure.output.cleanup_complete);
+}
+
+#[test]
 fn timeout_kills_the_process_group_and_closes_inherited_pipes() {
     let mut command = Command::new("sh");
     command.args(["-c", "sleep 30 & sleep 30"]);
@@ -105,6 +246,37 @@ fn timeout_kills_the_process_group_and_closes_inherited_pipes() {
     assert!(
         failure.output.cleanup_complete,
         "the group should be killed and both pipes drained"
+    );
+    assert!(failure.owner.is_none(), "no child owner should remain");
+}
+
+#[test]
+fn timeout_kills_a_descendant_after_the_group_leader_exits() {
+    let mut command = Command::new("sh");
+    command.args(["-c", "sleep 30 & exit 0"]);
+
+    let started = Instant::now();
+    let failure = run_bounded_command(
+        &mut command,
+        &CancellationSignal::new(),
+        Duration::from_millis(200),
+        GENEROUS_BUDGET,
+    )
+    .expect_err("a descendant holding output pipes should keep the command supervised");
+
+    assert!(
+        started.elapsed() < BOUNDED_RUNTIME,
+        "the descendant should be killed before the test bound, took {:?}",
+        started.elapsed()
+    );
+    assert!(
+        matches!(failure.reason, BoundedCommandFailureReason::Timeout),
+        "the output pipes should remain open until the deadline, got {:?}",
+        failure.reason
+    );
+    assert!(
+        failure.output.cleanup_complete,
+        "the leader and its in-group descendant should be reaped"
     );
     assert!(failure.owner.is_none(), "no child owner should remain");
 }

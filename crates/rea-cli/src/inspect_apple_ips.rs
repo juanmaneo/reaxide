@@ -18,6 +18,7 @@ pub fn run(arguments: &InspectAppleIpsArguments, controls: OutputControls) -> Ex
         operation: OPERATION,
         path: &arguments.path,
         text_options: &[],
+        boolean_options: &[],
         options: &[
             ("max_file_bytes", &arguments.max_file_bytes),
             ("max_threads", &arguments.max_threads),

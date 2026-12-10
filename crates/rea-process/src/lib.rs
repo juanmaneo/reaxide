@@ -17,6 +17,7 @@ mod supervised;
 
 pub use supervised::{
     BoundedCommandFailure, BoundedCommandFailureReason, BoundedCommandOutput, run_bounded_command,
+    run_bounded_command_with_stdout,
 };
 
 /// An owned direct child process.

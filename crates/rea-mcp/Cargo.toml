@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 rea-domain.workspace = true
 rea-application.workspace = true
+rea-config.workspace = true
 rea-native.workspace = true
 serde_json.workspace = true
 

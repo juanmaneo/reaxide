@@ -4,7 +4,7 @@
 //! untrusted; this runner drains both streams while retaining only a fixed
 //! output budget and kills descendants in the command's process group.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -20,7 +20,8 @@ const READ_BUFFER_BYTES: usize = 8192;
 /// Captured output from a completed provider invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundedCommandOutput {
-    /// Retained stdout bytes, never larger than the configured total limit.
+    /// Retained stdout bytes, never larger than the configured capture budget.
+    /// Empty when stdout was streamed to a caller-owned sink.
     pub stdout: Vec<u8>,
     /// Retained stderr bytes, never larger than the configured total limit.
     pub stderr: Vec<u8>,
@@ -117,6 +118,30 @@ impl SharedCapture {
         Ok(())
     }
 
+    fn record_streamed_stdout(&mut self, bytes: &[u8], maximum_bytes: usize) -> io::Result<usize> {
+        let observed = u64::try_from(bytes.len()).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("provider output chunk length is not representable: {error}"),
+            )
+        })?;
+        let maximum = u64::try_from(maximum_bytes).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("provider output limit is not representable: {error}"),
+            )
+        })?;
+        let previous = self.stdout_bytes;
+        self.stdout_bytes = previous.saturating_add(observed);
+        let remaining = maximum.saturating_sub(previous);
+        // A platform-sized chunk cannot exceed usize::MAX; cap a wider u64 remainder accordingly.
+        let retained = usize::try_from(remaining)
+            .unwrap_or(usize::MAX)
+            .min(bytes.len());
+        self.exceeded_limit |= retained < bytes.len();
+        Ok(retained)
+    }
+
     fn output(&self, status: Option<ExitStatus>, cleanup_complete: bool) -> BoundedCommandOutput {
         BoundedCommandOutput {
             stdout: self.stdout.clone(),
@@ -141,13 +166,25 @@ impl ReaderThreads {
     }
 }
 
+/// Retention and delivery policy for one supervised child command.
+enum CaptureStrategy {
+    Buffered {
+        maximum_output_bytes: usize,
+    },
+    StreamedStdout {
+        maximum_stdout_bytes: usize,
+        maximum_stderr_bytes: usize,
+        stdout_sink: Box<dyn Write + Send>,
+    },
+}
+
 /// Run a child without a shell, draining stdout/stderr and retaining at most
 /// `maximum_output_bytes` in total. On Unix, the child is its own process-group
 /// leader so timeout, cancellation, and overflow clean up descendants too.
 ///
 /// The deadline bounds execution only. Cleanup after a failure SIGKILLs the
 /// process group, then waits for the direct child to be reaped and for both
-/// reader threads to finish. A reader stays open while any descendant that
+/// output readers to finish. A reader stays open while any descendant that
 /// escaped the process group still holds its pipe, so that wait can outlast
 /// the deadline. Reader threads are never detached to avoid the wait.
 ///
@@ -160,6 +197,49 @@ pub fn run_bounded_command(
     cancellation: &CancellationSignal,
     timeout: Duration,
     maximum_output_bytes: usize,
+) -> Result<BoundedCommandOutput, Box<BoundedCommandFailure>> {
+    run_bounded_command_with_strategy(
+        command,
+        cancellation,
+        timeout,
+        CaptureStrategy::Buffered {
+            maximum_output_bytes,
+        },
+    )
+}
+
+/// Run a child while streaming stdout into `stdout_sink` and retaining bounded
+/// stderr diagnostics. At most `maximum_stdout_bytes` are written to the sink.
+///
+/// # Errors
+/// Returns the failure when the command cannot be started, is cancelled, times
+/// out, exceeds either budget, or cannot be observed, read, or written. The
+/// failure carries bounded stderr and any child owner cleanup could not reap.
+pub fn run_bounded_command_with_stdout<W: Write + Send + 'static>(
+    command: &mut Command,
+    cancellation: &CancellationSignal,
+    timeout: Duration,
+    maximum_stdout_bytes: usize,
+    maximum_stderr_bytes: usize,
+    stdout_sink: W,
+) -> Result<BoundedCommandOutput, Box<BoundedCommandFailure>> {
+    run_bounded_command_with_strategy(
+        command,
+        cancellation,
+        timeout,
+        CaptureStrategy::StreamedStdout {
+            maximum_stdout_bytes,
+            maximum_stderr_bytes,
+            stdout_sink: Box::new(stdout_sink),
+        },
+    )
+}
+
+fn run_bounded_command_with_strategy(
+    command: &mut Command,
+    cancellation: &CancellationSignal,
+    timeout: Duration,
+    strategy: CaptureStrategy,
 ) -> Result<BoundedCommandOutput, Box<BoundedCommandFailure>> {
     command
         .stdin(Stdio::null())
@@ -207,9 +287,46 @@ pub fn run_bounded_command(
     };
 
     let capture = Arc::new(Mutex::new(SharedCapture::default()));
-    let readers = ReaderThreads {
-        stdout: spawn_reader(stdout, Arc::clone(&capture), maximum_output_bytes, true),
-        stderr: spawn_reader(stderr, Arc::clone(&capture), maximum_output_bytes, false),
+    let readers = match strategy {
+        CaptureStrategy::Buffered {
+            maximum_output_bytes,
+        } => {
+            let stdout_capture = Arc::clone(&capture);
+            let stdout_reader = spawn_reader(stdout, move |bytes| {
+                let mut shared = stdout_capture.lock().map_err(|_| capture_poisoned())?;
+                shared.record(true, bytes, maximum_output_bytes)
+            });
+            let stderr_capture = Arc::clone(&capture);
+            let stderr_reader = spawn_reader(stderr, move |bytes| {
+                let mut shared = stderr_capture.lock().map_err(|_| capture_poisoned())?;
+                shared.record(false, bytes, maximum_output_bytes)
+            });
+            ReaderThreads {
+                stdout: stdout_reader,
+                stderr: stderr_reader,
+            }
+        }
+        CaptureStrategy::StreamedStdout {
+            maximum_stdout_bytes,
+            maximum_stderr_bytes,
+            stdout_sink,
+        } => {
+            let stdout_reader = spawn_streamed_stdout_reader(
+                stdout,
+                Arc::clone(&capture),
+                maximum_stdout_bytes,
+                stdout_sink,
+            );
+            let stderr_capture = Arc::clone(&capture);
+            let stderr_reader = spawn_reader(stderr, move |bytes| {
+                let mut shared = stderr_capture.lock().map_err(|_| capture_poisoned())?;
+                shared.record(false, bytes, maximum_stderr_bytes)
+            });
+            ReaderThreads {
+                stdout: stdout_reader,
+                stderr: stderr_reader,
+            }
+        }
     };
 
     let started = Instant::now();
@@ -231,16 +348,20 @@ pub fn run_bounded_command(
                 break;
             }
         }
-        match child.try_wait() {
-            Ok(Some(exit)) => status = Some(exit),
-            Ok(None) => {}
-            Err(error) => {
-                failure_reason = Some(BoundedCommandFailureReason::Wait(error));
-                break;
+        let readers_finished = readers.are_finished();
+        if readers_finished {
+            // Keep the process-group leader unreaped until cleanup no longer needs its group ID.
+            match child.try_wait() {
+                Ok(Some(exit)) => status = Some(exit),
+                Ok(None) => {}
+                Err(error) => {
+                    failure_reason = Some(BoundedCommandFailureReason::Wait(error));
+                    break;
+                }
             }
         }
 
-        if status.is_some() && readers.are_finished() {
+        if status.is_some() && readers_finished {
             break;
         }
         if started.elapsed() >= timeout {
@@ -282,20 +403,41 @@ pub fn run_bounded_command(
     Ok(snapshot)
 }
 
-fn spawn_reader<R: Read + Send + 'static>(
-    mut reader: R,
-    capture: Arc<Mutex<SharedCapture>>,
-    maximum_output_bytes: usize,
-    stdout: bool,
-) -> JoinHandle<io::Result<()>> {
+fn spawn_reader<R, Consume>(mut reader: R, mut consume: Consume) -> JoinHandle<io::Result<()>>
+where
+    R: Read + Send + 'static,
+    Consume: FnMut(&[u8]) -> io::Result<()> + Send + 'static,
+{
     thread::spawn(move || {
         let mut buffer = [0_u8; READ_BUFFER_BYTES];
         loop {
             match reader.read(&mut buffer) {
                 Ok(0) => return Ok(()),
+                Ok(count) => consume(&buffer[..count])?,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    })
+}
+
+fn spawn_streamed_stdout_reader<R: Read + Send + 'static>(
+    mut reader: R,
+    capture: Arc<Mutex<SharedCapture>>,
+    maximum_stdout_bytes: usize,
+    mut sink: Box<dyn Write + Send>,
+) -> JoinHandle<io::Result<()>> {
+    thread::spawn(move || {
+        let mut buffer = [0_u8; READ_BUFFER_BYTES];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => return sink.flush(),
                 Ok(count) => {
-                    let mut shared = capture.lock().map_err(|_| capture_poisoned())?;
-                    shared.record(stdout, &buffer[..count], maximum_output_bytes)?;
+                    let retained = {
+                        let mut shared = capture.lock().map_err(|_| capture_poisoned())?;
+                        shared.record_streamed_stdout(&buffer[..count], maximum_stdout_bytes)?
+                    };
+                    sink.write_all(&buffer[..retained])?;
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(error),

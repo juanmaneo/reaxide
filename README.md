@@ -23,22 +23,35 @@ behind each conclusion.
 
 ## Status
 
-Ported end to end:
+Implemented local workflows (upstream parity is still incomplete):
 
-| Capability | Command | What it returns |
-| ---------- | ------- | -------------- |
-| ELF notes | `rea inspect-elf-notes PATH` | `PT_NOTE`/`SHT_NOTE` owners and types, GNU build-id and ABI-tag fields, with Evidence |
-| Flattened devicetree | `rea inspect-devicetree PATH` | FDT v16/v17 headers, reservations, nodes, bounded property previews, selected derived values and Evidence; MCP summary views are not ported |
-| Linux kernel modules | `rea inspect-kernel-module PATH` | `.modinfo` entries, `__versions` CRCs, `__ksymtab*` sections, init/exit text, and the appended signature trailer; compressed `.ko` containers are recognized, not decoded |
-| Native exports | `rea inspect-native-exports PATH` | PE and ELF export tables, coverage and Evidence |
-| PE Authenticode certificates | `rea inspect-pe-certificates PATH` | `WIN_CERTIFICATE` ranges and types, PKCS#7 signer and embedded X.509 identities; signatures are not verified |
-| Single-function decompile | `rea decompile PATH ADDRESS` | Kuna pseudocode and artifact-bound Evidence; single-function output does not include project-wide prototype context |
+| Capability | CLI | MCP | Current result and boundary |
+| ---------- | --- | --- | --------------------------- |
+| Apple crash reports | `rea inspect-apple-ips PATH` | `inspect_apple_ips` | ReportCrash-shaped `.ips` facts and artifact Evidence; no Mach-O/dSYM joins |
+| ELF notes | `rea inspect-elf-notes PATH` | `inspect_elf_notes` | `PT_NOTE`/`SHT_NOTE` owners and types, GNU build-id and ABI-tag fields |
+| Flattened devicetree | `rea inspect-devicetree PATH` | `inspect_devicetree` | FDT v16/v17 headers, reservations, nodes, bounded property previews and selected derivations; summary views are not exposed |
+| Linux kernel modules | `rea inspect-kernel-module PATH` | `inspect_kernel_module` | `.modinfo`, `__versions`, `__ksymtab*`, init/exit text and appended signature trailer; compressed containers are recognized, not decoded |
+| Native exports | `rea inspect-native-exports PATH` | `inspect_native_exports` | PE and ELF export tables, coverage and Evidence; summary views are not exposed |
+| PE imports | `rea inspect-pe-imports PATH` | `inspect_pe_imports` | Standard and delay-load imports plus pefile-compatible imphash when coverage permits |
+| PE load configuration | `rea inspect-pe-load-config PATH` | `inspect_pe_load_config` | TLS callbacks and sized load-config fields; complete output only |
+| PE resources | `rea inspect-pe-resources PATH` | `inspect_pe_resources` | Bounded resource tree, payload ranges and hashes, and icon-group candidates |
+| PE Authenticode certificates | `rea inspect-pe-certificates PATH` | `inspect_pe_certificates` | `WIN_CERTIFICATE` ranges, structural PKCS#7/X.509 identities; signatures and chains are not verified |
+| Binary hardening | `rea inspect-binary-hardening PATH` | `inspect_binary_hardening` | ELF, PE, thin/universal Mach-O observations; protection claims remain evidence-limited |
+| Byte entropy | `rea inspect-byte-entropy PATH` | `inspect_byte_entropy` | File and selected-window Shannon entropy; summary views are not exposed |
+| Erlang BEAM | `rea inspect-erlang-beam PATH` | `inspect_erlang_beam` | Bounded IFF chunks and decoded tables; summary and retained views are not exposed |
+| Go metadata | `rea inspect-go-binary PATH` | `inspect_go_binary` | Embedded compiler, module and build settings; summary and pages are not exposed |
+| Rust metadata | `rea inspect-rust-binary PATH` | `inspect_rust_binary` | Embedded cargo-auditable package metadata and dependency relationships |
+| Kuna function decompile | `rea decompile PATH ADDRESS` | — | One Kuna pseudocode result bound to the input; numeric-address selector only, without upstream project-export context |
+| Kuna strings | `rea search PATH PATTERN --kind strings` | `list_strings`, `search_strings` | Bounded inventory, exact-address selection and literal/regex search |
+| Kuna procedures | `rea search PATH PATTERN --kind procedures` | `list_procedures`, `search_procedures` | Bounded `kuna functions --json` inventory; search matches primary names and aliases |
+| Electron fuses | `rea inspect-electron-fuses PATH` | `inspect_electron_fuses` | Packaged fuse wires and per-slice facts; no target execution or mutation |
 
-Shared foundations are in place: the analysis error contract, the Evidence
-envelope, canonical JSON digests (RFC 8785, verified against upstream output),
-bounded identity-checked file reads, typed input admission, and the CLI
-skeleton. `rea mcp` serves the ELF notes, flattened devicetree and kernel module
-tools over stdio.
+The CLI currently exposes 17 non-MCP commands; the stdio server exposes 19
+MCP tools. Both share the implemented inspection workflows. Evidence, stable
+identity-checked reads, bounded input admission, Kuna process supervision, and
+typed error projection are shared foundations. The upstream command catalog,
+provider registry, general retained-analysis views, and side-effectful workflows
+are not fully ported.
 
 ## Quick start
 
@@ -55,35 +68,56 @@ Inspect the notes of an ELF binary:
 ./target/release/rea inspect-elf-notes /absolute/path/to/binary --json
 ```
 
-Decompile one function through a Kuna executable you provide locally:
+Decompile one function with [Kuna](https://kuna.noelo.org/), the primary deep-analysis backend, through an executable you provide locally:
 
 ```bash
 REA_KUNA_COMMAND=/absolute/path/to/kuna \
   ./target/release/rea decompile /absolute/path/to/binary 0x401000 --json
 ```
 
-For deep analysis, `auto` currently selects Kuna. `--provider` overrides
-`REA_ANALYSIS_PROVIDER`; this command fails closed for provider IDs not yet
-ported. `REA_KUNA_TIMEOUT_MS` sets the per-function deadline (default 120000 ms).
-REA does not download, install, or contact the Kuna website as an API.
+The currently implemented `auto` route selects Kuna; it does not yet implement
+upstream's multi-provider availability/ambiguity selection. `--provider`
+overrides `REA_ANALYSIS_PROVIDER`, and unsupported provider IDs fail closed.
+`REA_KUNA_TIMEOUT_MS` sets the per-function deadline (default 120000 ms).
+`REA_KUNA_PROJECT_TIMEOUT_MS` sets project-wide scans such as `strings` and
+`functions` (default 1,800,000 ms). REA runs the caller-supplied local Kuna
+executable; it does not contact the Kuna website as an API.
+
+Search strings in a local binary:
+
+```bash
+REA_KUNA_COMMAND=/absolute/path/to/kuna \
+  ./target/release/rea search /absolute/path/to/binary "authorization failed" --kind strings --mode literal --json
+```
+
+`--mode regex` selects regex matching and `--case-sensitive` enables exact
+letter case. Procedure search accepts the same options and also matches Kuna's
+reported aliases:
+
+```bash
+REA_KUNA_COMMAND=/absolute/path/to/kuna \
+  ./target/release/rea search /absolute/path/to/binary "main|decrypt" --kind procedures --mode regex --json
+```
+
+Regex matching uses Rust's bounded-time engine; exact ECMAScript Unicode
+case-folding parity has not been verified.
 
 The result is Evidence JSON: the findings, their provenance, and the
 limitations. Failure results are projected error JSON with exit code 1.
 
 ## How it works
 
-You point `reaxide` at a local target. It inspects the target with the
-capability you selected, and returns findings with their evidence: what was
-observed, what was derived, what remains unknown. CLI commands and MCP tools
-share the same workflows. The ELF notes, flattened devicetree and kernel module
-capabilities are available as both; the others are CLI-only until they land.
+You point `reaxide` at a local target. It returns observations, derivations,
+unknowns and provenance for the selected workflow. The 15 static inspection
+workflows are available through both CLI and MCP; Kuna string and procedure
+inventories are also MCP tools, while function decompile remains CLI-only.
 
-Static readers parse bytes that were already read; they never run the target.
-The one-function deep-analysis command invokes the caller-supplied Kuna program
-locally with a private staged copy of the selected input, leaving the original
-artifact untouched. Capabilities that must execute, inject into, or mutate a
-target are not ported yet; when they are, they will run inside a container,
-never on the host.
+Static readers do not execute the target. Kuna commands run the caller-supplied
+local executable against a private staged input, leaving the original artifact
+untouched. MCP caches each Kuna inventory for one stdio session while the
+selected path and stable input digest remain unchanged. General retained-view
+paging and side-effectful execution, injection and mutation workflows are not
+ported yet; target execution remains gated on verified containment.
 
 ## Design
 

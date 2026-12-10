@@ -30,6 +30,8 @@ pub struct Selection<'a> {
     pub options: &'a [(&'static str, &'a Option<String>)],
     /// Required or optional string members forwarded without numeric coercion.
     pub text_options: &'a [(&'static str, &'a str)],
+    /// Boolean members forwarded without string coercion.
+    pub boolean_options: &'a [(&'static str, bool)],
 }
 
 /// Run `workflow` over the selection and write its one result document.
@@ -109,6 +111,9 @@ fn raw_input(selection: &Selection<'_>) -> Result<Value, AnalysisError> {
     }
     for (key, value) in selection.text_options {
         raw.insert((*key).into(), Value::String((*value).to_owned()));
+    }
+    for (key, value) in selection.boolean_options {
+        raw.insert((*key).into(), Value::Bool(*value));
     }
     Ok(Value::Object(raw))
 }

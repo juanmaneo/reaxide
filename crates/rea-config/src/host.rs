@@ -35,20 +35,25 @@ fn home_directory_path(home: Option<PathBuf>) -> Result<String, OsString> {
 
 /// The first launcher candidate for `platform` that `is_executable` accepts,
 /// else the platform fallback. `platform` is `std::env::consts::OS`.
+///
+/// # Errors
+/// Returns metadata-probe failures other than a missing candidate.
 pub(crate) fn default_hopper_launcher_path(
     platform: &str,
     home: &str,
-    mut is_executable: impl FnMut(&Path) -> bool,
-) -> String {
+    mut is_executable: impl FnMut(&Path) -> std::io::Result<bool>,
+) -> std::io::Result<String> {
     let (candidates, fallback) = match platform {
         "linux" => (linux_candidates(home), REA_MANAGED_LINUX_HOPPER_LAUNCHER),
         "macos" => (macos_candidates(home), MAC_HOPPER_SYSTEM_LAUNCHER),
         _ => (Vec::new(), MAC_HOPPER_SYSTEM_LAUNCHER),
     };
-    candidates
-        .into_iter()
-        .find(|candidate| is_executable(Path::new(candidate)))
-        .unwrap_or_else(|| fallback.to_owned())
+    for candidate in candidates {
+        if is_executable(Path::new(&candidate))? {
+            return Ok(candidate);
+        }
+    }
+    Ok(fallback.to_owned())
 }
 
 fn linux_candidates(home: &str) -> Vec<String> {
@@ -84,40 +89,18 @@ fn user_candidate(home: &str, relative: &str) -> Option<String> {
 /// current user may execute the file; that check needs `libc`, which this
 /// crate does not use.
 #[cfg(unix)]
-pub(crate) fn is_executable_file(path: &Path) -> bool {
+pub(crate) fn is_executable_file(path: &Path) -> std::io::Result<bool> {
     use std::os::unix::fs::PermissionsExt;
 
     match std::fs::metadata(path) {
-        Ok(metadata) => metadata.is_file() && metadata.permissions().mode() & 0o111 != 0,
-        Err(_metadata_failure) => false,
+        Ok(metadata) => Ok(metadata.is_file() && metadata.permissions().mode() & 0o111 != 0),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
 /// Launcher discovery targets Linux and macOS; other hosts never probe.
 #[cfg(not(unix))]
-pub(crate) fn is_executable_file(_path: &Path) -> bool {
-    false
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::home_directory_path;
-    use std::ffi::OsString;
-    use std::os::unix::ffi::OsStringExt;
-    use std::path::PathBuf;
-
-    #[test]
-    fn missing_home_is_an_explicit_empty_value() {
-        assert_eq!(home_directory_path(None), Ok(String::new()));
-    }
-
-    #[test]
-    fn non_utf8_home_is_preserved_as_a_typed_error() {
-        let path = PathBuf::from(OsString::from_vec(vec![b'/', 0xff]));
-        let encoded = match home_directory_path(Some(path)) {
-            Ok(home) => home.into_bytes(),
-            Err(home) => home.into_encoded_bytes(),
-        };
-        assert_eq!(encoded, vec![b'/', 0xff]);
-    }
+pub(crate) fn is_executable_file(_path: &Path) -> std::io::Result<bool> {
+    Ok(false)
 }

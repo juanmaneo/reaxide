@@ -101,6 +101,20 @@ impl<'a> InputObject<'a> {
         }
     }
 
+    /// An optional boolean, or `Some(None)` when absent. `None` means the
+    /// member was refused and its issue was recorded.
+    pub fn optional_boolean(&mut self, key: &'static str) -> Option<Option<bool>> {
+        match self.member(key) {
+            None => Some(None),
+            Some(Value::Bool(value)) => Some(Some(*value)),
+            Some(_) => {
+                self.issues
+                    .push(type_issue([key], InputIssueReason::InvalidType, "boolean"));
+                None
+            }
+        }
+    }
+
     /// An integer within `minimum..=maximum`, or `default` when absent.
     pub fn integer(
         &mut self,

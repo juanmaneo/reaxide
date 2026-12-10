@@ -31,6 +31,7 @@ fn rea(arguments: &[&str], settings: &[(&str, &str)]) -> Output {
         .env_remove("REA_ANALYSIS_PROVIDER")
         .env_remove("REA_KUNA_COMMAND")
         .env_remove("REA_KUNA_TIMEOUT_MS")
+        .env_remove("REA_KUNA_PROJECT_TIMEOUT_MS")
         .args(arguments);
     for (name, value) in settings {
         command.env(name, value);

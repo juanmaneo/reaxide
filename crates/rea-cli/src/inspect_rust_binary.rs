@@ -18,6 +18,7 @@ pub fn run(arguments: &InspectRustBinaryArguments, controls: OutputControls) -> 
         operation: OPERATION,
         path: &arguments.path,
         text_options: &[],
+        boolean_options: &[],
         options: &[("architecture", &arguments.architecture)],
     };
     evidence_command::run(&selection, controls, |raw, signal| {

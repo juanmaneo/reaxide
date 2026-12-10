@@ -25,13 +25,15 @@ pub use types::{
     McpToolCatalogProfile, McpToolFamily, ResolvedValue, ValueSource,
 };
 
-/// Settings admitted for one local Kuna invocation.
+/// Settings admitted for local Kuna invocations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KunaSettings {
     /// Absolute executable path supplied by the caller.
     pub command: PathBuf,
     /// Maximum wall-clock duration for one function decompile.
     pub timeout_ms: u64,
+    /// Maximum wall-clock duration for project-wide scans such as `strings`.
+    pub project_timeout_ms: u64,
 }
 
 /// One refused setting and the first constraint it failed.
@@ -96,17 +98,23 @@ pub fn parse_analysis_provider_setting(
     })
 }
 
-/// Admit Kuna's local executable and one-function timeout without admitting
-/// unrelated REA settings.
+/// Admit Kuna's local executable and bounded one-function/project deadlines
+/// without admitting unrelated REA settings.
+///
+/// # Errors
+/// Returns every invalid executable or deadline setting in admission order.
 pub fn parse_kuna_settings(
     raw_command: Option<&OsStr>,
     raw_timeout_ms: Option<&str>,
+    raw_project_timeout_ms: Option<&str>,
 ) -> Result<KunaSettings, ConfigurationError> {
     const DEFAULT_TIMEOUT_MS: u64 = 120_000;
+    const DEFAULT_PROJECT_TIMEOUT_MS: u64 = 1_800_000;
+    const MAX_TIMEOUT_MS: u64 = 2_147_483_647;
     const COMMAND_CONSTRAINT: &str =
         "REA_KUNA_COMMAND must be an absolute path to a caller-supplied Kuna executable.";
-    const TIMEOUT_CONSTRAINT: &str =
-        "REA_KUNA_TIMEOUT_MS must be a positive decimal integer; the default is 120000 ms.";
+    const TIMEOUT_CONSTRAINT: &str = "REA_KUNA_TIMEOUT_MS must be a decimal millisecond count from 1 to 2147483647; the default is 120000 ms.";
+    const PROJECT_TIMEOUT_CONSTRAINT: &str = "REA_KUNA_PROJECT_TIMEOUT_MS must be a decimal millisecond count from 1 to 2147483647; the default is 1800000 ms.";
 
     let mut issues = Vec::new();
     let admitted_command = match raw_command {
@@ -136,7 +144,7 @@ pub fn parse_kuna_settings(
             Ok(value)
                 if !raw.is_empty()
                     && raw.bytes().all(|byte| byte.is_ascii_digit())
-                    && value > 0 =>
+                    && (1..=MAX_TIMEOUT_MS).contains(&value) =>
             {
                 Some(value)
             }
@@ -149,6 +157,25 @@ pub fn parse_kuna_settings(
             }
         },
     };
+    let admitted_project_timeout_ms = match raw_project_timeout_ms {
+        None => Some(DEFAULT_PROJECT_TIMEOUT_MS),
+        Some(raw) => match raw.parse::<u64>() {
+            Ok(value)
+                if !raw.is_empty()
+                    && raw.bytes().all(|byte| byte.is_ascii_digit())
+                    && (1..=MAX_TIMEOUT_MS).contains(&value) =>
+            {
+                Some(value)
+            }
+            Ok(_) | Err(_) => {
+                issues.push(ConfigurationSettingIssue::new(
+                    "REA_KUNA_PROJECT_TIMEOUT_MS",
+                    PROJECT_TIMEOUT_CONSTRAINT,
+                ));
+                None
+            }
+        },
+    };
 
     if !issues.is_empty() {
         return Err(ConfigurationError::new(
@@ -156,16 +183,48 @@ pub fn parse_kuna_settings(
             issues,
         ));
     }
-    match (admitted_command, admitted_timeout_ms) {
-        (Some(command_path), Some(timeout_value)) => Ok(KunaSettings {
-            command: command_path,
-            timeout_ms: timeout_value,
-        }),
+    match (
+        admitted_command,
+        admitted_timeout_ms,
+        admitted_project_timeout_ms,
+    ) {
+        (Some(command_path), Some(timeout_value), Some(project_timeout_value)) => {
+            Ok(KunaSettings {
+                command: command_path,
+                timeout_ms: timeout_value,
+                project_timeout_ms: project_timeout_value,
+            })
+        }
         _ => Err(ConfigurationError::new(
             environment::INVALID_ENVIRONMENT,
             Vec::new(),
         )),
     }
+}
+
+/// Read and admit Kuna settings from the process environment.
+///
+/// # Errors
+/// Returns every invalid executable or deadline setting in admission order.
+pub fn kuna_settings_from_environment() -> Result<KunaSettings, ConfigurationError> {
+    let command = std::env::var_os("REA_KUNA_COMMAND");
+    let timeout_setting = std::env::var_os("REA_KUNA_TIMEOUT_MS");
+    let timeout_ms = match timeout_setting.as_deref() {
+        None => None,
+        Some(timeout_os) => match timeout_os.to_str() {
+            Some(timeout_text) => Some(timeout_text),
+            None => Some("\0"),
+        },
+    };
+    let project_timeout_setting = std::env::var_os("REA_KUNA_PROJECT_TIMEOUT_MS");
+    let project_timeout_ms = match project_timeout_setting.as_deref() {
+        None => None,
+        Some(timeout_os) => match timeout_os.to_str() {
+            Some(timeout_text) => Some(timeout_text),
+            None => Some("\0"),
+        },
+    };
+    parse_kuna_settings(command.as_deref(), timeout_ms, project_timeout_ms)
 }
 
 /// Admit `REA_LOG_LEVEL` alone, the one setting that stops CLI commands at
@@ -212,6 +271,17 @@ pub fn parse_config(values: &HashMap<String, String>) -> Result<AppConfig, Confi
                 &home,
                 host::is_executable_file,
             )
+            .map_err(|error| {
+                ConfigurationError::new(
+                    environment::INVALID_ENVIRONMENT,
+                    vec![ConfigurationSettingIssue::new(
+                        "HOPPER_LAUNCHER_PATH",
+                        format!(
+                            "Could not inspect a default Hopper launcher candidate: {error}. Set HOPPER_LAUNCHER_PATH explicitly."
+                        ),
+                    )],
+                )
+            })?
         }
     };
     let ghidra_existing_project = env.ghidra_project_path.map(|path| GhidraProjectSelection {

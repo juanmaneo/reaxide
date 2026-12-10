@@ -4,30 +4,25 @@
 //! build or cache project exports, resolve names, or claim verified Kuna
 //! release parity.
 
-use std::io::Write;
 use std::path::Path;
-use std::process::{Command, ExitStatus};
+use std::process::Command;
 use std::time::Duration;
 
 use rea_config::KunaSettings;
 use rea_domain::cancellation::CancellationSignal;
-use rea_domain::error::{
-    AnalysisError, ArtifactOperationReason, CapturedOutput, InputIssue, InputIssueReason,
-    ResourceKind,
-};
+use rea_domain::error::{AnalysisError, InputIssue, InputIssueReason};
 use rea_domain::evidence::{
     Evidence, EvidenceLocation, EvidenceObservation, EvidenceProvider, EvidenceSubjectTarget,
     SubjectFormat,
 };
 use rea_domain::input::InputObject;
-use rea_filesystem::{StableReadError, StreamEvent, StreamFailure, stream_stable_artifact};
-use rea_process::{
-    BoundedCommandFailure, BoundedCommandFailureReason, BoundedCommandOutput, run_bounded_command,
-};
+use rea_process::run_bounded_command;
 use serde_json::{Map, Value, json};
-use tempfile::NamedTempFile;
 
 use crate::evidence::complete_provider_evidence;
+
+use super::artifact::stage_stable_input;
+use super::command::{nonzero_exit, process_failure};
 
 /// Public operation and Evidence predicate name.
 pub const OPERATION: &str = "decompile_function";
@@ -71,7 +66,9 @@ impl KunaDecompileService {
             ));
         }
 
-        let (staged, sha256) = stage_stable_input(source_path, signal)?;
+        let staged_input = stage_stable_input(source_path, OPERATION, signal)?;
+        let staged = staged_input.file;
+        let sha256 = staged_input.sha256;
         if signal.is_cancelled() {
             return Err(AnalysisError::cancelled(OPERATION));
         }
@@ -90,11 +87,19 @@ impl KunaDecompileService {
         ) {
             Ok(output) => output,
             Err(failure) => {
-                return Err(process_failure(*failure, staged, self.settings.timeout_ms));
+                let output_limit_message =
+                    format!("Kuna output exceeded the retained {MAX_OUTPUT_BYTES}-byte limit.");
+                return Err(process_failure(
+                    *failure,
+                    staged,
+                    OPERATION,
+                    self.settings.timeout_ms,
+                    output_limit_message,
+                ));
             }
         };
         if !output.status.is_some_and(|status| status.success()) {
-            return Err(nonzero_exit(output));
+            return Err(nonzero_exit(output, OPERATION));
         }
         let pseudocode = String::from_utf8(output.stdout).map_err(|_| {
             AnalysisError::output(
@@ -224,196 +229,4 @@ fn parse_address(value: &str) -> Result<u64, AddressParseError> {
             AddressParseError::InvalidFormat
         }
     })
-}
-
-fn stage_stable_input(
-    source_path: &Path,
-    signal: &CancellationSignal,
-) -> Result<(NamedTempFile, rea_domain::digest::Sha256Digest), AnalysisError> {
-    let mut staged = NamedTempFile::new().map_err(|error| {
-        AnalysisError::artifact_operation(
-            OPERATION,
-            ArtifactOperationReason::Io,
-            Some(format!(
-                "could not create a private Kuna input snapshot: {error}"
-            )),
-        )
-    })?;
-    let digest_result = stream_stable_artifact(source_path, signal, |event| match event {
-        StreamEvent::Admitted(size) => staged.as_file_mut().set_len(size),
-        StreamEvent::Bytes(bytes) => staged.as_file_mut().write_all(bytes),
-    });
-    let digest = match digest_result {
-        Ok(digest) => digest,
-        Err(StreamFailure::Read(StableReadError::Cancelled)) => {
-            return Err(AnalysisError::cancelled(OPERATION));
-        }
-        Err(StreamFailure::Read(error @ StableReadError::Changed { .. })) => {
-            return Err(AnalysisError::artifact_changed(
-                OPERATION,
-                source_path.display().to_string(),
-                error.to_string(),
-            ));
-        }
-        Err(StreamFailure::Read(error)) => {
-            return Err(AnalysisError::artifact_operation(
-                OPERATION,
-                error.reason(),
-                Some(error.to_string()),
-            ));
-        }
-        Err(StreamFailure::Visit(error)) => {
-            return Err(AnalysisError::artifact_operation(
-                OPERATION,
-                ArtifactOperationReason::Io,
-                Some(format!(
-                    "could not stage a private Kuna input snapshot: {error}"
-                )),
-            ));
-        }
-    };
-    staged.as_file().sync_all().map_err(|error| {
-        AnalysisError::artifact_operation(
-            OPERATION,
-            ArtifactOperationReason::Io,
-            Some(format!(
-                "could not sync the private Kuna input snapshot: {error}"
-            )),
-        )
-    })?;
-    Ok((staged, digest))
-}
-
-fn process_failure(
-    failure: BoundedCommandFailure,
-    staged: NamedTempFile,
-    timeout_ms: u64,
-) -> AnalysisError {
-    let BoundedCommandFailure {
-        reason,
-        output,
-        cleanup_error: recorded_cleanup_error,
-        owner: reported_owner,
-    } = failure;
-    let error = match &reason {
-        BoundedCommandFailureReason::Spawn(_) => {
-            AnalysisError::provider_adapter(PROVIDER_ID, OPERATION)
-        }
-        BoundedCommandFailureReason::Cancelled => AnalysisError::cancelled(OPERATION),
-        BoundedCommandFailureReason::Timeout => AnalysisError::timeout(OPERATION, timeout_ms),
-        BoundedCommandFailureReason::OutputLimit => AnalysisError::resource_constraint(
-            OPERATION,
-            ResourceKind::Capacity,
-            format!("Kuna output exceeded the retained {MAX_OUTPUT_BYTES}-byte limit."),
-            None,
-        ),
-        BoundedCommandFailureReason::Wait(_) | BoundedCommandFailureReason::Read(_) => {
-            AnalysisError::provider_adapter(PROVIDER_ID, OPERATION)
-        }
-    };
-    let mut diagnostics = Map::new();
-    diagnostics.insert("failure".into(), reason.to_string().into());
-    diagnostics.insert("cleanup_complete".into(), output.cleanup_complete.into());
-    diagnostics.insert("stdout_bytes".into(), output.stdout_bytes.into());
-    diagnostics.insert("stderr_bytes".into(), output.stderr_bytes.into());
-    if let Some(cleanup_detail) = &recorded_cleanup_error {
-        diagnostics.insert("cleanup_error".into(), cleanup_detail.to_string().into());
-    }
-    if let Some(process_owner) = reported_owner {
-        let process_id = process_owner.id();
-        let mut cleanup_outcome = process_owner.kill_and_wait(Duration::from_secs(2));
-        let mut cleanup_attempts = 0_u64;
-        loop {
-            match cleanup_outcome {
-                rea_process::CleanupOutcome::AlreadyExited(_)
-                | rea_process::CleanupOutcome::Killed(_) => break,
-                rea_process::CleanupOutcome::Incomplete(cleanup) => {
-                    diagnostics.insert("cleanup_process_id".into(), process_id.into());
-                    diagnostics.insert("last_cleanup_failure".into(), cleanup.to_string().into());
-                    cleanup_attempts = cleanup_attempts.saturating_add(1);
-                    std::thread::sleep(Duration::from_millis(100));
-                    cleanup_outcome = cleanup.retry(Duration::from_secs(2));
-                }
-            }
-        }
-        diagnostics.insert("cleanup_retry".into(), "completed".into());
-        diagnostics.insert("cleanup_retry_attempts".into(), cleanup_attempts.into());
-    }
-
-    let mut annotated_error = error
-        .with_diagnostics(diagnostics)
-        .with_captured_output(captured_output(&output));
-    if !output.cleanup_complete {
-        // Keep the staged input available while process or reader cleanup is unconfirmed.
-        let mut resources = vec!["Kuna process or output-reader cleanup".to_owned()];
-        match staged.keep() {
-            Ok((_, path)) => resources.push(format!("staged Kuna input {}", path.display())),
-            Err(retention_error) => {
-                let retention_failure = AnalysisError::artifact_operation(
-                    OPERATION,
-                    ArtifactOperationReason::Io,
-                    Some(format!(
-                        "could not retain the private Kuna input snapshot: {retention_error}"
-                    )),
-                );
-                annotated_error.retain_secondary_failure(retention_failure, None);
-                resources.push(format!(
-                    "staged Kuna input retention failed: {retention_error}"
-                ));
-            }
-        }
-        annotated_error = annotated_error.with_cleanup(rea_domain::error::CleanupObservation::new(
-            "Kuna process cleanup could not be confirmed.",
-            resources,
-        ));
-    }
-    annotated_error
-}
-
-fn nonzero_exit(output: BoundedCommandOutput) -> AnalysisError {
-    let mut diagnostics = Map::new();
-    diagnostics.insert("reason".into(), "Kuna exited unsuccessfully".into());
-    diagnostics.insert("exit_code".into(), status_code(output.status.as_ref()));
-    AnalysisError::provider_adapter(PROVIDER_ID, OPERATION)
-        .with_diagnostics(diagnostics)
-        .with_captured_output(captured_output(&output))
-}
-
-fn captured_output(output: &BoundedCommandOutput) -> CapturedOutput {
-    let mut captured = CapturedOutput::new(
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-        output.exceeded_limit,
-    );
-    captured.stdout_bytes = Some(output.stdout_bytes);
-    captured.stderr_bytes = Some(output.stderr_bytes);
-    captured.exit_code = Some(
-        output
-            .status
-            .as_ref()
-            .and_then(ExitStatus::code)
-            .map(i64::from),
-    );
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        captured.signal = Some(
-            output
-                .status
-                .as_ref()
-                .and_then(ExitStatusExt::signal)
-                .map(|value| value.to_string()),
-        );
-    }
-    #[cfg(not(unix))]
-    {
-        captured.signal = Some(None);
-    }
-    captured
-}
-
-fn status_code(status: Option<&ExitStatus>) -> Value {
-    status
-        .and_then(ExitStatus::code)
-        .map_or(Value::Null, Value::from)
 }

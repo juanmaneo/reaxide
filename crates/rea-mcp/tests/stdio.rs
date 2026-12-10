@@ -187,7 +187,7 @@ fn an_oversized_message_is_refused_and_the_session_continues() {
 }
 
 #[test]
-fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
+fn tools_list_advertises_all_tools_with_derived_annotations() {
     let response = exchange_one(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
 
     let tools = result_of(&response)["tools"].as_array().unwrap();
@@ -213,6 +213,10 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
             "inspect_go_binary",
             "inspect_rust_binary",
             "inspect_devicetree",
+            "list_strings",
+            "search_strings",
+            "list_procedures",
+            "search_procedures",
         ]
     );
     for tool in tools {
@@ -226,8 +230,16 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
             })
         );
         let schema = &tool["inputSchema"];
+        let required = if matches!(
+            tool["name"].as_str(),
+            Some("search_strings" | "search_procedures")
+        ) {
+            json!(["path", "pattern"])
+        } else {
+            json!(["path"])
+        };
         assert_eq!(schema["type"], "object");
-        assert_eq!(schema["required"], json!(["path"]));
+        assert_eq!(schema["required"], required);
         assert_eq!(schema["additionalProperties"], false);
         assert_eq!(schema["properties"]["path"]["minLength"], 1);
         assert_eq!(schema["properties"]["path"]["pattern"], "^[^\\x00]*$");
@@ -241,6 +253,10 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
                     | "inspect_native_exports"
                     | "inspect_electron_fuses"
                     | "inspect_devicetree"
+                    | "list_strings"
+                    | "search_strings"
+                    | "list_procedures"
+                    | "search_procedures"
             )
         ) {
             assert_eq!(
@@ -249,6 +265,46 @@ fn tools_list_advertises_all_inspect_tools_with_derived_annotations() {
             );
         }
     }
+    let list_strings = tools
+        .iter()
+        .find(|tool| tool["name"] == "list_strings")
+        .expect("list_strings should be advertised");
+    assert_eq!(list_strings["title"], "List Strings");
+    assert_eq!(
+        list_strings["inputSchema"]["properties"]["address"]["pattern"],
+        "^0[xX]0*[0-9a-fA-F]{1,16}$"
+    );
+    let search_strings = tools
+        .iter()
+        .find(|tool| tool["name"] == "search_strings")
+        .expect("search_strings should be advertised");
+    assert_eq!(search_strings["title"], "Search Strings");
+    assert_eq!(
+        search_strings["inputSchema"]["properties"]["mode"]["enum"],
+        json!(["literal", "regex"])
+    );
+    assert_eq!(
+        search_strings["inputSchema"]["properties"]["case_sensitive"]["default"],
+        false
+    );
+    let list_procedures = tools
+        .iter()
+        .find(|tool| tool["name"] == "list_procedures")
+        .expect("list_procedures should be advertised");
+    assert_eq!(list_procedures["title"], "List Procedures");
+    let search_procedures = tools
+        .iter()
+        .find(|tool| tool["name"] == "search_procedures")
+        .expect("search_procedures should be advertised");
+    assert_eq!(search_procedures["title"], "Search Procedures");
+    assert_eq!(
+        search_procedures["inputSchema"]["properties"]["mode"]["enum"],
+        json!(["literal", "regex"])
+    );
+    assert_eq!(
+        search_procedures["inputSchema"]["properties"]["case_sensitive"]["default"],
+        false
+    );
     assert_eq!(tools[0]["title"], "Inspect Elf Notes");
     assert_eq!(
         tools[0]["inputSchema"]["properties"]["max_entries"]["maximum"],

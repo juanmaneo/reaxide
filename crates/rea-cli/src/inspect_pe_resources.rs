@@ -18,6 +18,7 @@ pub fn run(arguments: &InspectPeResourcesArguments, controls: OutputControls) ->
         operation: OPERATION,
         path: &arguments.path,
         text_options: &[],
+        boolean_options: &[],
         options: &[
             ("max_file_bytes", &arguments.max_file_bytes),
             ("max_entries", &arguments.max_entries),

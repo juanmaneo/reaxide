@@ -32,6 +32,7 @@ fn configured_service(command: PathBuf, timeout_ms: u64) -> KunaDecompileService
     KunaDecompileService::new(KunaSettings {
         command,
         timeout_ms,
+        project_timeout_ms: 1_800_000,
     })
 }
 
@@ -218,7 +219,10 @@ fn terminates_kuna_when_output_exceeds_the_shared_retention_limit() -> TestResul
     assert!(
         error
             .captured_output()
-            .is_some_and(|captured| captured.truncated)
+            .is_some_and(|captured| captured.truncated),
+        "output overflow should retain truncation evidence; kind: {:?}, captured: {:?}",
+        error.kind(),
+        error.captured_output()
     );
     Ok(())
 }

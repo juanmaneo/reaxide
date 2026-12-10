@@ -3,18 +3,19 @@ graph TD
     %% Arrows point from a crate to what it depends on; dependencies flow inward.
     %% Reference composition: upstream:docs/architecture.mermaid.
     subgraph "Entry Points (binaries)"
-        CLI["rea-cli<br/>`rea` one-shot adapter<br/>argument grammar, output envelope,<br/>caller-path binding, SIGINT/SIGTERM"]
-        MCP["rea-mcp (partial)<br/>stdio JSON-RPC, two inspect tools;<br/>served by `rea mcp`"]
+        CLI["rea-cli<br/>`rea` one-shot adapter<br/>17 non-MCP commands, Evidence/error envelopes,<br/>caller-path binding, SIGINT/SIGTERM"]
+        MCP["rea-mcp<br/>19 stdio JSON-RPC tools;<br/>served by `rea mcp`"]
     end
 
     subgraph "Application"
-        APP["rea-application<br/>shared CLI/MCP workflows<br/>input admission, provider ports,<br/>Evidence completion"]
+        APP["rea-application<br/>shared CLI/MCP workflows<br/>input admission, provider ports, Evidence completion;<br/>Kuna string, procedure and decompile services"]
     end
 
     subgraph "Provider adapters"
-        NATIVE["rea-native<br/>in-process format readers<br/>ELF notes, kernel modules (ported)"]
-        EXTERNAL["external-tool providers (pending)<br/>Ghidra, IDA, Hopper, adb, ...<br/>run through the shared process module"]
-        PROCESS["rea-process (partial)<br/>direct-child ownership, cancellation,<br/>kill and cleanup retry"]
+        NATIVE["rea-native<br/>in-process format and artifact readers<br/>ELF/PE/Mach-O and other local formats"]
+        KUNA["Kuna (primary deep-analysis backend)<br/>caller-supplied local executable;<br/>strings, functions inventory, one-function pseudocode;<br/>project-export/provider-registry parity pending"]
+        EXTERNAL["other external providers (pending)<br/>Ghidra, IDA, Hopper, adb, ..."]
+        PROCESS["rea-process<br/>bounded child lifecycle and output,<br/>cancellation, kill/reap and cleanup reporting"]
     end
 
     subgraph "Host boundary"
@@ -39,10 +40,13 @@ graph TD
     MCP --> APP
     MCP --> NATIVE
     MCP --> DOMAIN
+    MCP --> CONFIG
     APP --> NATIVE
-    APP --> EXTERNAL
-    EXTERNAL --> PROCESS
-    EXTERNAL -. "spawned inside the host" .-> BRIDGES
+    APP --> CONFIG
+    APP --> PROCESS
+    APP -. "invokes via rea-process" .-> KUNA
+    APP -. "planned integrations" .-> EXTERNAL
+    EXTERNAL -. "host-specific adapters" .-> BRIDGES
     NATIVE --> FS
     PROCESS --> DOMAIN
     FS --> DOMAIN

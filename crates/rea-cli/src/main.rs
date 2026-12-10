@@ -25,9 +25,11 @@ mod inspect_pe_load_config;
 mod inspect_pe_resources;
 mod inspect_rust_binary;
 mod interrupt;
+mod kuna_config;
 mod mcp;
 mod output;
 mod process_start;
+mod search;
 mod token_count;
 
 use std::process::ExitCode;
@@ -49,6 +51,7 @@ fn main() -> ExitCode {
     let controls = cli.output.controls();
     let code = match cli.command {
         Command::Decompile(arguments) => decompile::run(&arguments, controls),
+        Command::Search(arguments) => search::run(&arguments, controls),
         Command::InspectAppleIps(arguments) => inspect_apple_ips::run(&arguments, controls),
         Command::InspectElfNotes(arguments) => inspect_elf_notes::run(&arguments, controls),
         Command::InspectDevicetree(arguments) => inspect_devicetree::run(&arguments, controls),

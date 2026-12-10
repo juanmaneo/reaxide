@@ -18,6 +18,7 @@ pub fn run(arguments: &InspectElectronFusesArguments, controls: OutputControls) 
         operation: OPERATION,
         path: &arguments.path,
         text_options: &[],
+        boolean_options: &[],
         options: &[],
     };
     evidence_command::run(&selection, controls, |raw, signal| {

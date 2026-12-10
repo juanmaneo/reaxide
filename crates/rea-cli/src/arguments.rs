@@ -21,11 +21,13 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 #[allow(
     clippy::enum_variant_names,
-    reason = "variants mirror the CLI command names, which share the inspect- prefix"
+    reason = "inspect variants mirror the CLI command names, which share the inspect- prefix"
 )]
 pub enum Command {
     /// Decompile one function with the selected deep-analysis provider
     Decompile(DecompileArguments),
+    /// Search strings in a local binary with Kuna
+    Search(SearchArguments),
     /// Inspect Apple .ips crash reports without executing a target
     InspectAppleIps(InspectAppleIpsArguments),
     /// Inspect ELF PT_NOTE and SHT_NOTE identities without executing the image
@@ -70,6 +72,28 @@ pub struct DecompileArguments {
     /// Deep-analysis provider ID (defaults to REA_ANALYSIS_PROVIDER or auto)
     #[arg(long)]
     pub provider: Option<String>,
+}
+
+/// Arguments of `search`.
+#[derive(Debug, Args)]
+pub struct SearchArguments {
+    /// Local binary to search
+    pub path: String,
+    /// Positional literal text or regex pattern
+    #[arg(value_name = "PATTERN")]
+    pub positional_pattern: Option<String>,
+    /// Named literal text or regex pattern; equal to the positional selector when both are supplied
+    #[arg(long = "pattern")]
+    pub named_pattern: Option<String>,
+    /// Inventory kind to search: strings or procedures
+    #[arg(long, default_value = "strings")]
+    pub kind: String,
+    /// Interpret the pattern as literal text or regex
+    #[arg(long, default_value = "literal")]
+    pub mode: String,
+    /// Match with exact letter case
+    #[arg(long)]
+    pub case_sensitive: bool,
 }
 
 /// Arguments of `inspect-apple-ips`.

@@ -18,6 +18,7 @@ pub fn run(arguments: &InspectPeImportsArguments, controls: OutputControls) -> E
         operation: OPERATION,
         path: &arguments.path,
         text_options: &[],
+        boolean_options: &[],
         options: &[
             ("max_file_bytes", &arguments.max_file_bytes),
             ("max_dlls", &arguments.max_dlls),

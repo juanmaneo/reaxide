@@ -45,10 +45,10 @@ const LAYOUT: Layout = if cfg!(target_os = "macos") {
 fn first_executable_system_launcher() -> Option<&'static str> {
     std::iter::once(LAYOUT.first_system)
         .chain(LAYOUT.later_system.iter().copied())
-        .find(|path| {
-            fs::metadata(path).is_ok_and(|metadata| {
-                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-            })
+        .find(|path| match fs::metadata(path) {
+            Ok(metadata) => metadata.is_file() && metadata.permissions().mode() & 0o111 != 0,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => panic!("could not inspect system launcher {path}: {error}"),
         })
 }
 
@@ -220,5 +220,35 @@ fn a_missing_launcher_falls_back_to_the_managed_launcher() {
         chosen_launcher(&[("HOME", text_of(home.path()))]),
         expected_fallback_launcher(),
         "with no user launcher, the first executable system launcher or managed fallback should be returned"
+    );
+}
+
+#[test]
+fn reports_an_uninspectable_user_candidate_when_no_earlier_system_launcher_exists() {
+    if first_executable_system_launcher() == Some(LAYOUT.first_system) {
+        return;
+    }
+    let home = temporary_home();
+    let first_component = if cfg!(target_os = "macos") {
+        "Applications"
+    } else {
+        ".local"
+    };
+    fs::write(home.path().join(first_component), b"not a directory")
+        .expect("the invalid candidate parent should be created");
+    let values: HashMap<String, String> = [("HOME".to_owned(), text_of(home.path()).to_owned())]
+        .into_iter()
+        .collect();
+
+    let error = parse_config(&values)
+        .expect_err("launcher discovery should preserve a non-absence metadata error");
+    assert_eq!(error.message, "Invalid REA environment configuration");
+    assert_eq!(error.settings.len(), 1);
+    assert_eq!(error.settings[0].setting, "HOPPER_LAUNCHER_PATH");
+    assert!(
+        error.settings[0]
+            .constraint
+            .contains("Could not inspect a default Hopper launcher candidate"),
+        "the refusal should preserve launcher-probe context"
     );
 }

@@ -53,7 +53,7 @@ pub fn oversized_response() -> Value {
 }
 
 /// The response to one complete message, or `None` when it gets no reply.
-pub fn handle(message: &[u8]) -> Option<Value> {
+pub(crate) fn handle(message: &[u8], session: &mut tools::ToolSession) -> Option<Value> {
     let envelope: Value = match serde_json::from_slice(message) {
         Ok(envelope) => envelope,
         Err(_) => return Some(error_response(Value::Null, &RpcError::Parse)),
@@ -94,18 +94,22 @@ pub fn handle(message: &[u8]) -> Option<Value> {
     };
     // Notifications carry no id and get no reply, whatever their method.
     let response_id = request_id?;
-    Some(match dispatch(method, members.get("params")) {
+    Some(match dispatch(method, members.get("params"), session) {
         Ok(result) => json!({"jsonrpc": "2.0", "id": response_id, "result": result}),
         Err(error) => error_response(response_id, &error),
     })
 }
 
-fn dispatch(method: &str, params: Option<&Value>) -> Result<Value, RpcError> {
+fn dispatch(
+    method: &str,
+    params: Option<&Value>,
+    session: &mut tools::ToolSession,
+) -> Result<Value, RpcError> {
     match method {
         "initialize" => initialize(params),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tools::catalog()})),
-        "tools/call" => tools::call(params),
+        "tools/call" => tools::call(params, session),
         other => Err(RpcError::MethodNotFound(other.to_owned())),
     }
 }

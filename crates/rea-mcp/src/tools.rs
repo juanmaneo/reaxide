@@ -16,7 +16,10 @@ use rea_application::binary_diagnostics::{
 };
 use rea_application::erlang::beam::BeamService;
 use rea_application::go::binary::GoBinaryService;
+use rea_application::kuna::procedures::KunaProcedureService;
+use rea_application::kuna::strings::KunaStringService;
 use rea_application::rust::binary::RustBinaryService;
+use rea_config::kuna_settings_from_environment;
 use rea_domain::cancellation::CancellationSignal;
 use rea_domain::erlang::beam::{
     DEFAULT_INSPECT_ERLANG_BEAM_ATOMS, DEFAULT_INSPECT_ERLANG_BEAM_CHUNKS,
@@ -25,7 +28,9 @@ use rea_domain::erlang::beam::{
     MIN_INSPECT_ERLANG_BEAM_ATOMS, MIN_INSPECT_ERLANG_BEAM_CHUNKS,
     MIN_INSPECT_ERLANG_BEAM_FILE_BYTES,
 };
-use rea_domain::error::{AnalysisError, CallerLifetime};
+use rea_domain::error::{
+    AnalysisError, CallerLifetime, ConfigurationSettingIssue as AnalysisConfigurationSettingIssue,
+};
 use rea_domain::evidence::Evidence;
 use rea_domain::firmware::devicetree::{
     DEFAULT_INSPECT_DEVICETREE_DEPTH, DEFAULT_INSPECT_DEVICETREE_FILE_BYTES,
@@ -108,12 +113,56 @@ struct Tool {
     /// Integer members in catalog order, keyed by their JSON name.
     integers: &'static [(&'static str, IntegerMember)],
     architecture: bool,
-    run: fn(Option<&Value>, &CancellationSignal) -> Result<Evidence, AnalysisError>,
+    run: fn(
+        Option<&Value>,
+        &CancellationSignal,
+        &mut ToolSession,
+    ) -> Result<Evidence, AnalysisError>,
+}
+
+/// State retained across the requests handled by one MCP stdio session.
+#[derive(Default)]
+pub(crate) struct ToolSession {
+    kuna_procedures: Option<KunaProcedureService>,
+    kuna_strings: Option<KunaStringService>,
+}
+
+impl ToolSession {
+    fn kuna_procedure_service(&mut self) -> Result<&mut KunaProcedureService, AnalysisError> {
+        if self.kuna_procedures.is_none() {
+            let settings = kuna_settings_from_environment().map_err(kuna_configuration_error)?;
+            self.kuna_procedures = Some(KunaProcedureService::new(settings));
+        }
+        self.kuna_procedures.as_mut().ok_or_else(|| {
+            AnalysisError::evidence_integrity("Kuna procedure service initialization failed.")
+        })
+    }
+
+    fn kuna_string_service(&mut self) -> Result<&mut KunaStringService, AnalysisError> {
+        if self.kuna_strings.is_none() {
+            let settings = kuna_settings_from_environment().map_err(kuna_configuration_error)?;
+            self.kuna_strings = Some(KunaStringService::new(settings));
+        }
+        self.kuna_strings.as_mut().ok_or_else(|| {
+            AnalysisError::evidence_integrity("Kuna string service initialization failed.")
+        })
+    }
+}
+
+fn kuna_configuration_error(error: rea_config::ConfigurationError) -> AnalysisError {
+    let settings = error
+        .settings
+        .into_iter()
+        .map(|issue| AnalysisConfigurationSettingIssue {
+            setting: issue.setting,
+            constraint: issue.constraint,
+        });
+    AnalysisError::configuration(error.message, settings)
 }
 
 const FILE_BYTES_DESCRIPTION: &str = "Maximum stable artifact bytes to read (default 64 MiB)";
 
-const TOOLS: [Tool; 15] = [
+const TOOLS: [Tool; 19] = [
     Tool {
         name: "inspect_elf_notes",
         description: "Inspect one explicit local ELF32/ELF64 image's PT_NOTE program headers and SHT_NOTE sections without executing it or opening a disassembler. Returns note-table file ranges, owners, types, descriptor SHA-256 and hex previews, plus GNU build-id, ABI-tag and gold-version fields and Linux CORE process, mapping, signal, and auxv notes when those descriptors match. A missing table is observed absence of those declarations, not proof the image never carried notes in another container. Reads a stable regular file; malformed ELF headers, truncated notes and exhausted budgets return no partial success. Portable on supported Node hosts; no debug package or catalog is required.",
@@ -521,11 +570,44 @@ const TOOLS: [Tool; 15] = [
         architecture: false,
         run: run_devicetree,
     },
+    Tool {
+        name: "list_strings",
+        description: "List Kuna's complete bounded string inventory for one explicit local binary. Scans all encodings at a minimum length of five, including unterminated strings, without computing references. Optional address selects one exact hexadecimal u64 address. The inventory is cached for the MCP session while the stable input digest remains unchanged; an empty inventory does not prove that text is absent.",
+        path_description: "Absolute filesystem path to a binary analyzed by the caller-supplied Kuna executable",
+        integers: &[],
+        architecture: false,
+        run: run_list_strings,
+    },
+    Tool {
+        name: "search_strings",
+        description: "Search Kuna's complete bounded string inventory with literal or Unicode regex matching. Literal matching is the default; matching is case-insensitive unless case_sensitive is true. The inventory is cached for the MCP session while the stable input digest remains unchanged. Regexes use Rust's bounded-time regex engine.",
+        path_description: "Absolute filesystem path to a binary analyzed by the caller-supplied Kuna executable",
+        integers: &[],
+        architecture: false,
+        run: run_search_strings,
+    },
+    Tool {
+        name: "list_procedures",
+        description: "List Kuna's complete bounded callable inventory from `kuna functions --json`. Each row keeps the reported address and primary name; aliases are used for procedure search and are not emitted as separate entries. Imports remain included. The inventory is cached for the MCP session while the stable input digest remains unchanged.",
+        path_description: "Absolute filesystem path to a binary analyzed by the caller-supplied Kuna executable",
+        integers: &[],
+        architecture: false,
+        run: run_list_procedures,
+    },
+    Tool {
+        name: "search_procedures",
+        description: "Search Kuna's complete bounded callable inventory by primary name or alias using literal matching by default or Unicode regex when requested. Matching is case-insensitive unless case_sensitive is true. Each entry appears once under its primary name; matched_aliases lists matching secondary names. The inventory is cached for the MCP session while the stable input digest remains unchanged.",
+        path_description: "Absolute filesystem path to a binary analyzed by the caller-supplied Kuna executable",
+        integers: &[],
+        architecture: false,
+        run: run_search_procedures,
+    },
 ];
 
 fn run_elf_notes(
     arguments: Option<&Value>,
     signal: &CancellationSignal,
+    _session: &mut ToolSession,
 ) -> Result<Evidence, AnalysisError> {
     ElfNotesService::new(ElfNotesProvider).inspect(arguments, signal)
 }
@@ -533,6 +615,7 @@ fn run_elf_notes(
 fn run_devicetree(
     arguments: Option<&Value>,
     signal: &CancellationSignal,
+    _session: &mut ToolSession,
 ) -> Result<Evidence, AnalysisError> {
     DevicetreeService::new(DevicetreeProvider).inspect(arguments, signal)
 }
@@ -540,6 +623,7 @@ fn run_devicetree(
 fn run_apple_ips(
     arguments: Option<&Value>,
     signal: &CancellationSignal,
+    _session: &mut ToolSession,
 ) -> Result<Evidence, AnalysisError> {
     AppleIpsService::new(AppleIpsProvider).inspect(arguments, signal)
 }
@@ -547,6 +631,7 @@ fn run_apple_ips(
 fn run_kernel_module(
     arguments: Option<&Value>,
     signal: &CancellationSignal,
+    _session: &mut ToolSession,
 ) -> Result<Evidence, AnalysisError> {
     KernelModuleService::new(KernelModuleProvider).inspect(arguments, signal)
 }
@@ -554,6 +639,7 @@ fn run_kernel_module(
 fn run_binary_hardening(
     arguments: Option<&Value>,
     signal: &CancellationSignal,
+    _session: &mut ToolSession,
 ) -> Result<Evidence, AnalysisError> {
     BinaryHardeningService::new(BinaryHardeningProvider).inspect(arguments, signal)
 }
@@ -561,6 +647,7 @@ fn run_binary_hardening(
 fn run_byte_entropy(
     arguments: Option<&Value>,
     signal: &CancellationSignal,
+    _session: &mut ToolSession,
 ) -> Result<Evidence, AnalysisError> {
     ByteEntropyService::new(ByteEntropyProvider).inspect(arguments, signal)
 }
@@ -568,6 +655,7 @@ fn run_byte_entropy(
 fn run_erlang_beam(
     arguments: Option<&Value>,
     signal: &CancellationSignal,
+    _session: &mut ToolSession,
 ) -> Result<Evidence, AnalysisError> {
     BeamService::new(BeamProvider).inspect(arguments, signal)
 }
@@ -575,6 +663,7 @@ fn run_erlang_beam(
 fn run_pe_imports(
     arguments: Option<&Value>,
     signal: &CancellationSignal,
+    _session: &mut ToolSession,
 ) -> Result<Evidence, AnalysisError> {
     PeImportsService::new(PeImportsProvider).inspect(arguments, signal)
 }
@@ -582,6 +671,7 @@ fn run_pe_imports(
 fn run_pe_load_config(
     arguments: Option<&Value>,
     signal: &CancellationSignal,
+    _session: &mut ToolSession,
 ) -> Result<Evidence, AnalysisError> {
     PeLoadConfigService::new(PeLoadConfigProvider).inspect(arguments, signal)
 }
@@ -589,6 +679,7 @@ fn run_pe_load_config(
 fn run_pe_resources(
     arguments: Option<&Value>,
     signal: &CancellationSignal,
+    _session: &mut ToolSession,
 ) -> Result<Evidence, AnalysisError> {
     PeResourcesService::new(PeResourcesProvider).inspect(arguments, signal)
 }
@@ -596,6 +687,7 @@ fn run_pe_resources(
 fn run_pe_certificates(
     arguments: Option<&Value>,
     signal: &CancellationSignal,
+    _session: &mut ToolSession,
 ) -> Result<Evidence, AnalysisError> {
     PeCertificatesService::new(PeCertificatesProvider).inspect(arguments, signal)
 }
@@ -603,6 +695,7 @@ fn run_pe_certificates(
 fn run_native_exports(
     arguments: Option<&Value>,
     signal: &CancellationSignal,
+    _session: &mut ToolSession,
 ) -> Result<Evidence, AnalysisError> {
     NativeExportsService::new(NativeExportsProvider).inspect(arguments, signal)
 }
@@ -610,6 +703,7 @@ fn run_native_exports(
 fn run_electron_fuses(
     arguments: Option<&Value>,
     signal: &CancellationSignal,
+    _session: &mut ToolSession,
 ) -> Result<Evidence, AnalysisError> {
     ElectronFuseService::new(ElectronFuseProvider).inspect(arguments, signal)
 }
@@ -617,6 +711,7 @@ fn run_electron_fuses(
 fn run_go_binary(
     arguments: Option<&Value>,
     signal: &CancellationSignal,
+    _session: &mut ToolSession,
 ) -> Result<Evidence, AnalysisError> {
     GoBinaryService::new(GoBinaryProvider).inspect(arguments, signal)
 }
@@ -624,8 +719,41 @@ fn run_go_binary(
 fn run_rust_binary(
     arguments: Option<&Value>,
     signal: &CancellationSignal,
+    _session: &mut ToolSession,
 ) -> Result<Evidence, AnalysisError> {
     RustBinaryService::new(RustBinaryProvider).inspect(arguments, signal)
+}
+
+fn run_list_strings(
+    arguments: Option<&Value>,
+    signal: &CancellationSignal,
+    session: &mut ToolSession,
+) -> Result<Evidence, AnalysisError> {
+    session.kuna_string_service()?.list(arguments, signal)
+}
+
+fn run_search_strings(
+    arguments: Option<&Value>,
+    signal: &CancellationSignal,
+    session: &mut ToolSession,
+) -> Result<Evidence, AnalysisError> {
+    session.kuna_string_service()?.search(arguments, signal)
+}
+
+fn run_list_procedures(
+    arguments: Option<&Value>,
+    signal: &CancellationSignal,
+    session: &mut ToolSession,
+) -> Result<Evidence, AnalysisError> {
+    session.kuna_procedure_service()?.list(arguments, signal)
+}
+
+fn run_search_procedures(
+    arguments: Option<&Value>,
+    signal: &CancellationSignal,
+    session: &mut ToolSession,
+) -> Result<Evidence, AnalysisError> {
+    session.kuna_procedure_service()?.search(arguments, signal)
 }
 
 /// The `tools/list` entries, in catalog order.
@@ -647,7 +775,7 @@ pub fn catalog() -> Vec<Value> {
 /// Run the tool named by `tools/call` parameters. A workflow failure is a
 /// successful JSON-RPC result with `isError`; only malformed parameters are
 /// JSON-RPC errors.
-pub fn call(raw_params: Option<&Value>) -> Result<Value, RpcError> {
+pub fn call(raw_params: Option<&Value>, session: &mut ToolSession) -> Result<Value, RpcError> {
     let params = raw_params
         .and_then(Value::as_object)
         .ok_or_else(|| RpcError::InvalidParams("tools/call requires an object".to_owned()))?;
@@ -660,7 +788,7 @@ pub fn call(raw_params: Option<&Value>) -> Result<Value, RpcError> {
         .find(|tool| tool.name == name)
         .ok_or_else(|| RpcError::InvalidParams(format!("unknown tool: {name}")))?;
     let signal = CancellationSignal::new();
-    let outcome = (tool.run)(params.get("arguments"), &signal).and_then(|evidence| {
+    let outcome = (tool.run)(params.get("arguments"), &signal, session).and_then(|evidence| {
         serde_json::to_value(&evidence)
             .map_err(|error| AnalysisError::evidence_integrity(error.to_string()))
     });
@@ -714,10 +842,52 @@ fn input_schema(tool: &Tool) -> Value {
             }),
         );
     }
+    let mut required = vec!["path"];
+    match tool.name {
+        "list_strings" => {
+            properties.insert(
+                "address".into(),
+                json!({
+                    "type": "string",
+                    "pattern": "^0[xX]0*[0-9a-fA-F]{1,16}$",
+                    "description": "Optional exact hexadecimal u64 string address",
+                }),
+            );
+        }
+        "search_strings" | "search_procedures" => {
+            properties.insert(
+                "pattern".into(),
+                json!({
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Literal text or regex pattern to search for",
+                }),
+            );
+            properties.insert(
+                "mode".into(),
+                json!({
+                    "type": "string",
+                    "enum": ["literal", "regex"],
+                    "default": "literal",
+                    "description": "Interpret the pattern as literal text or regex",
+                }),
+            );
+            properties.insert(
+                "case_sensitive".into(),
+                json!({
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Whether to match case",
+                }),
+            );
+            required.push("pattern");
+        }
+        _ => {}
+    }
     json!({
         "type": "object",
         "properties": properties,
-        "required": ["path"],
+        "required": required,
         "additionalProperties": false,
     })
 }

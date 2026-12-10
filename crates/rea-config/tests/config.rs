@@ -299,18 +299,19 @@ fn analysis_provider_admits_auto_or_a_lowercase_provider_id() {
 }
 
 #[test]
-fn local_kuna_settings_admit_an_absolute_executable_and_default_timeout() {
-    let settings = parse_kuna_settings(Some(OsStr::new("/opt/kuna/bin/kuna")), None)
+fn local_kuna_settings_admit_an_absolute_executable_and_default_deadlines() {
+    let settings = parse_kuna_settings(Some(OsStr::new("/opt/kuna/bin/kuna")), None, None)
         .expect("absolute caller-supplied Kuna path should be admitted");
 
     assert_eq!(settings.command, PathBuf::from("/opt/kuna/bin/kuna"));
     assert_eq!(settings.timeout_ms, 120_000);
+    assert_eq!(settings.project_timeout_ms, 1_800_000);
 }
 
 #[test]
 fn local_kuna_settings_refuse_missing_or_relative_executable_paths() {
     for command in [None, Some(OsStr::new("kuna"))] {
-        let error = parse_kuna_settings(command, None)
+        let error = parse_kuna_settings(command, None, None)
             .expect_err("Kuna command must be an absolute caller-supplied path");
         assert_eq!(error.settings[0].setting, "REA_KUNA_COMMAND");
     }
@@ -318,10 +319,29 @@ fn local_kuna_settings_refuse_missing_or_relative_executable_paths() {
 
 #[test]
 fn local_kuna_settings_refuse_nonpositive_nondecimal_and_overflowing_timeouts() {
-    for timeout in ["", "0", "-1", "12ms", "18446744073709551616"] {
-        let error = parse_kuna_settings(Some(OsStr::new("/opt/kuna")), Some(timeout))
-            .expect_err("timeout must be a positive decimal integer");
+    for timeout in ["", "0", "-1", "12ms", "2147483648", "18446744073709551616"] {
+        let error = parse_kuna_settings(Some(OsStr::new("/opt/kuna")), Some(timeout), None)
+            .expect_err("timeout must be a positive decimal integer within the timer range");
         assert_eq!(error.settings[0].setting, "REA_KUNA_TIMEOUT_MS");
+    }
+}
+
+#[test]
+fn local_kuna_settings_admit_and_refuse_project_deadline_bounds() {
+    for (raw, expected) in [
+        ("1", 1),
+        ("1800000", 1_800_000),
+        ("2147483647", 2_147_483_647),
+    ] {
+        let settings = parse_kuna_settings(Some(OsStr::new("/opt/kuna")), None, Some(raw))
+            .expect("valid project deadline should be admitted");
+        assert_eq!(settings.project_timeout_ms, expected);
+    }
+
+    for raw in ["", "0", "-1", "1ms", "2147483648", "18446744073709551616"] {
+        let error = parse_kuna_settings(Some(OsStr::new("/opt/kuna")), None, Some(raw))
+            .expect_err("invalid project deadline should fail closed");
+        assert_eq!(error.settings[0].setting, "REA_KUNA_PROJECT_TIMEOUT_MS");
     }
 }
 
