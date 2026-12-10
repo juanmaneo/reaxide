@@ -573,11 +573,56 @@ fn cancellation_after_the_parent_is_built_keeps_the_complete_parent() {
     let error = summarize_retained(parent.clone(), &signal)
         .expect_err("cancellation before the view is built should be reported");
     assert!(matches!(error.kind(), AnalysisErrorKind::Cancelled(_)));
+    let observation = error
+        .partial_observation()
+        .expect("the complete parent should be retained as the partial observation");
     assert_eq!(
-        error.partial_observation(),
-        Some(&serde_json::to_value(&parent).expect("parent serializes")),
-        "the complete parent should be retained as the partial observation"
+        observation,
+        &serde_json::to_value(&parent).expect("parent serializes"),
+        "the complete parent should be retained"
     );
+}
+
+#[test]
+fn cancellation_racing_the_view_retains_the_parent_and_any_completed_view() {
+    let parent = summarize(&fake(pe_report())).parent;
+    let parent_value = serde_json::to_value(&parent).expect("parent serializes");
+    for _ in 0..500 {
+        let signal = CancellationSignal::new();
+        let result = std::thread::scope(|scope| {
+            let canceller = signal.clone();
+            scope.spawn(move || canceller.cancel());
+            summarize_retained(parent.clone(), &signal)
+        });
+        match result {
+            Ok(summary) => summary.view.verify().expect("view Evidence should verify"),
+            Err(error) => {
+                assert!(matches!(error.kind(), AnalysisErrorKind::Cancelled(_)));
+                let observation = error
+                    .partial_observation()
+                    .expect("the complete parent should always be retained");
+                if let Some(view) = observation.get("view") {
+                    assert_eq!(
+                        observation["parent"], parent_value,
+                        "the complete parent should accompany the view"
+                    );
+                    let evidence: Evidence = serde_json::from_value(view.clone())
+                        .expect("the completed view should deserialize");
+                    evidence.verify().expect("the completed view should verify");
+                    assert_eq!(
+                        evidence.evidence_links.as_slice(),
+                        &[parent.evidence_id],
+                        "the completed view should link the parent"
+                    );
+                } else {
+                    assert_eq!(
+                        observation, &parent_value,
+                        "the complete parent should be retained when no view was completed"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

@@ -151,8 +151,8 @@ pub fn project_view(
 ///
 /// # Errors
 /// Returns an error for cancellation, projection, or Evidence creation failures.
-/// On failure the complete parent becomes the partial observation unless the
-/// failure already carries one, which is kept.
+/// On failure the complete parent is retained as the partial observation. If a
+/// view was completed, the observation contains both `parent` and `view`.
 pub fn summarize_retained(
     parent: Evidence,
     signal: &CancellationSignal,
@@ -165,9 +165,15 @@ pub fn summarize_retained(
 
 fn retain_parent(mut error: AnalysisError, parent: &Evidence) -> AnalysisError {
     match serde_json::to_value(parent) {
-        Ok(observation) => {
-            error.retain_partial_observation(observation);
-            error
+        Ok(parent_observation) => {
+            let observation = match error.partial_observation() {
+                Some(view_observation) => json!({
+                    "parent": parent_observation,
+                    "view": view_observation,
+                }),
+                None => parent_observation,
+            };
+            error.with_partial_observation(observation)
         }
         Err(source) => {
             error.retain_secondary_failure(
