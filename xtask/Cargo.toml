@@ -3,6 +3,7 @@ name = "xtask"
 description = "Development tasks for the reaxide workspace (run with `cargo xtask`)."
 version = "0.0.0"
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 

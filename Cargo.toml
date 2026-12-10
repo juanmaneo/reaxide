@@ -26,8 +26,8 @@ rea-test-fixtures = { path = "tests/fixtures" }
 
 # Typed JSON contracts. `preserve_order` keeps object members in the order
 # producers build them, matching upstream's JavaScript object output.
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.154", features = ["preserve_order", "float_roundtrip"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order", "float_roundtrip"] }
 # Evidence and artifact digests.
 sha2 = "0.11.1"
 # MD5 for pefile-compatible import hashes (`imphash`), not for security.

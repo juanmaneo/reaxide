@@ -157,6 +157,23 @@ cargo xtask doc        # build docs with -D warnings
 cargo xtask ci         # the full gate
 ```
 
+### Security checks
+
+The GitHub `Security Check` workflow runs on every push and pull request, and
+daily at 04:17 UTC. The versioned pre-push hook runs the same checks locally.
+Install the pinned tools and enable the hook for this clone:
+
+```sh
+cargo install --locked --version 0.23.0 cargo-audit
+cargo install --locked --version 0.20.2 cargo-deny
+git config --local core.hooksPath .githooks
+```
+
+Run the checks manually with `./scripts/security-check.sh`. Set
+`REA_SECURITY_CHECK_OFFLINE=1` to use cached advisory data without network
+access. The hook blocks a push if either `cargo audit --deny warnings` or
+`cargo deny --workspace --locked check` fails.
+
 Shared binary fixtures live in the workspace's `tests/fixtures` crate and are
 used only as development dependencies; production crates do not depend on test
 fixture builders.
