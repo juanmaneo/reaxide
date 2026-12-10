@@ -254,8 +254,8 @@ pub fn project_erlang_beam_view(
     let report: ErlangBeam = serde_json::from_value(normalized)
         .map_err(|error| source_cause("normalized_result", error))?;
     let subject_matches = parent.subject.as_ref().is_some_and(|subject| {
-        subject.local_path == report.artifact.path
-            && subject.digest.sha256 == report.artifact.sha256
+        // Upstream binds only the digest; the subject path is a rebindable presentation.
+        subject.digest.sha256 == report.artifact.sha256
             && subject.format == SubjectFormat::File
             && subject.architecture.is_none()
     });

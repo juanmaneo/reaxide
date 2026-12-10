@@ -132,7 +132,7 @@ fn integral_float_report_numbers_match_javascript_integer_semantics() {
 }
 
 #[test]
-fn subject_must_identify_the_report_artifact_as_a_file() {
+fn subject_presentation_path_can_differ_from_report_artifact() {
     let target = EvidenceSubjectTarget {
         path: "/other.beam".into(),
         sha256: Sha256Digest::of(b"beam"),
@@ -147,9 +147,30 @@ fn subject_must_identify_the_report_artifact_as_a_file() {
     )
     .expect("evidence");
     let view = ErlangBeamView::parse(&json!({"kind":"summary"})).expect("view");
+    let projection = project_erlang_beam_view(&evidence, &view)
+        .expect("a rebound subject path with the same digest must be accepted");
+    assert_eq!(projection.result["artifact"]["path"], "/sample.beam");
+}
+
+#[test]
+fn subject_digest_must_match_the_report_artifact() {
+    let target = EvidenceSubjectTarget {
+        path: "/sample.beam".into(),
+        sha256: Sha256Digest::of(b"other"),
+        format: SubjectFormat::File,
+        architecture: None,
+    };
+    let obs = EvidenceObservation::new("inspect_erlang_beam", Default::default(), report());
+    let evidence = Evidence::create(
+        Some(&target),
+        &ERLANG_BEAM_PROVIDER.to_evidence_provider(),
+        obs,
+    )
+    .expect("evidence");
+    let view = ErlangBeamView::parse(&json!({"kind":"summary"})).expect("view");
     assert!(
         project_erlang_beam_view(&evidence, &view).is_err(),
-        "a subject path that differs from the report artifact must be refused"
+        "a subject digest that differs from the report artifact must be refused"
     );
 }
 
