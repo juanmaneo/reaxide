@@ -10,7 +10,6 @@
 )]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -40,14 +39,9 @@ const INVENTORY_JSON: &str = r#"{
 
 type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
-fn executable(directory: &Path, name: &str, script: &str) -> TestResult<PathBuf> {
-    let path = directory.join(name);
-    fs::write(&path, script)?;
-    let mut permissions = fs::metadata(&path)?.permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&path, permissions)?;
-    Ok(path)
-}
+mod support;
+
+use support::executable;
 
 fn inventory_script(document: &str, record_call: bool) -> String {
     let call_record = if record_call {

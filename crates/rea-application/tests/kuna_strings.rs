@@ -5,7 +5,6 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -26,14 +25,9 @@ const VALID_ROWS: &str = r#"[
 
 type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
-fn executable(directory: &Path, name: &str, script: &str) -> TestResult<PathBuf> {
-    let path = directory.join(name);
-    fs::write(&path, script)?;
-    let mut permissions = fs::metadata(&path)?.permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&path, permissions)?;
-    Ok(path)
-}
+mod support;
+
+use support::executable;
 
 fn configured_service(command: PathBuf, project_timeout_ms: u64) -> KunaStringService {
     KunaStringService::new(KunaSettings {
@@ -313,7 +307,7 @@ fn rejects_malformed_json_and_a_scan_header_that_does_not_match_the_request() ->
         .expect_err("a partial scan header should fail closed");
     assert!(
         matches!(invalid_header_error.kind(), AnalysisErrorKind::Output(_)),
-        "a mismatched scan header should be a typed output error"
+        "a mismatched scan header should be a typed output error, received {invalid_header_error:?}"
     );
     Ok(())
 }
@@ -338,7 +332,7 @@ fn rejects_duplicate_string_identities_and_malformed_row_facts() -> TestResult<(
         .expect_err("repeated address/encoding identities should be refused");
     assert!(
         matches!(duplicate_error.kind(), AnalysisErrorKind::Output(_)),
-        "duplicate identities should be a typed output error"
+        "duplicate identities should be a typed output error, received {duplicate_error:?}"
     );
 
     let malformed_rows = VALID_ROWS.replace("\"byte_length\":6", "\"byte_length\":5");
@@ -352,7 +346,7 @@ fn rejects_duplicate_string_identities_and_malformed_row_facts() -> TestResult<(
         .expect_err("inconsistent encoded string lengths should be refused");
     assert!(
         matches!(malformed_row_error.kind(), AnalysisErrorKind::Output(_)),
-        "malformed row facts should be a typed output error"
+        "malformed row facts should be a typed output error, received {malformed_row_error:?}"
     );
     Ok(())
 }

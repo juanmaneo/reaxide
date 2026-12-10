@@ -4,9 +4,7 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-
 use std::thread;
 use std::time::Duration;
 
@@ -19,14 +17,9 @@ use serde_json::{Value, json};
 
 type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
-fn executable(directory: &Path, name: &str, script: &str) -> TestResult<PathBuf> {
-    let path = directory.join(name);
-    fs::write(&path, script)?;
-    let mut permissions = fs::metadata(&path)?.permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&path, permissions)?;
-    Ok(path)
-}
+mod support;
+
+use support::executable;
 
 fn configured_service(command: PathBuf, timeout_ms: u64) -> KunaDecompileService {
     KunaDecompileService::new(KunaSettings {
@@ -47,6 +40,41 @@ fn run(service: &KunaDecompileService, path: &Path, signal: &CancellationSignal)
             .expect("the Kuna workflow should complete"),
     )
     .expect("Evidence should serialize")
+}
+
+fn fixture_rounds() -> TestResult<()> {
+    for _ in 0..20 {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("sample.bin");
+        fs::write(&source, b"target")?;
+        let command = executable(
+            directory.path(),
+            "kuna",
+            "#!/bin/sh\nprintf 'concurrent\\n'\n",
+        )?;
+        let evidence = run(
+            &configured_service(command, 5_000),
+            &source,
+            &CancellationSignal::new(),
+        );
+        assert_eq!(
+            evidence["normalized_result"]["pseudocode"], "concurrent\n",
+            "each concurrent fixture should execute successfully"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn concurrent_fixture_creation_and_decompilation_succeeds() {
+    let workers: Vec<_> = (0..8)
+        .map(|_| {
+            thread::spawn(|| fixture_rounds().expect("concurrent fixture rounds should succeed"))
+        })
+        .collect();
+    for worker in workers {
+        worker.join().expect("fixture worker should not panic");
+    }
 }
 
 #[test]
