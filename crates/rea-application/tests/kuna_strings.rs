@@ -298,7 +298,7 @@ fn rejects_malformed_json_and_a_scan_header_that_does_not_match_the_request() ->
         .expect_err("malformed Kuna JSON should fail closed");
     assert!(
         matches!(malformed_error.kind(), AnalysisErrorKind::Output(_)),
-        "malformed JSON should be a typed output error"
+        "malformed JSON should be a typed output error, received {malformed_error:?}"
     );
 
     let invalid_header_script = inventory_script("sections", VALID_ROWS, 3, false)

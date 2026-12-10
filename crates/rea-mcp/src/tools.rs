@@ -6,12 +6,21 @@
 //! target-content marker, and `upstream:src/server/ToolResultDelivery.ts` for
 //! result shapes.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+
 use rea_application::binary_diagnostics::{
-    apple_ips::AppleIpsService, byte_entropy::ByteEntropyService, devicetree::DevicetreeService,
-    electron_fuses::ElectronFuseService, elf_notes::ElfNotesService,
-    hardening::BinaryHardeningService, kernel_module::KernelModuleService,
-    native_exports::NativeExportsService, pe_certificates::PeCertificatesService,
-    pe_imports::PeImportsService, pe_load_config::PeLoadConfigService,
+    apple_ips::AppleIpsService,
+    byte_entropy::{ByteEntropyService, RetainedByteEntropySummary},
+    devicetree::DevicetreeService,
+    electron_fuses::ElectronFuseService,
+    elf_notes::ElfNotesService,
+    hardening::BinaryHardeningService,
+    kernel_module::KernelModuleService,
+    native_exports::NativeExportsService,
+    pe_certificates::PeCertificatesService,
+    pe_imports::PeImportsService,
+    pe_load_config::PeLoadConfigService,
     pe_resources::PeResourcesService,
 };
 use rea_application::erlang::beam::BeamService;
@@ -30,8 +39,9 @@ use rea_domain::erlang::beam::{
 };
 use rea_domain::error::{
     AnalysisError, CallerLifetime, ConfigurationSettingIssue as AnalysisConfigurationSettingIssue,
+    InputIssue, InputIssueReason, ResourceKind,
 };
-use rea_domain::evidence::Evidence;
+use rea_domain::evidence::{Evidence, EvidenceId};
 use rea_domain::firmware::devicetree::{
     DEFAULT_INSPECT_DEVICETREE_DEPTH, DEFAULT_INSPECT_DEVICETREE_FILE_BYTES,
     DEFAULT_INSPECT_DEVICETREE_NODES, DEFAULT_INSPECT_DEVICETREE_PROPERTIES,
@@ -92,7 +102,7 @@ use rea_native::erlang::BeamProvider;
 use rea_native::pe::{
     PeCertificatesProvider, PeImportsProvider, PeLoadConfigProvider, PeResourcesProvider,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::protocol::RpcError;
 
@@ -120,14 +130,48 @@ struct Tool {
     ) -> Result<Evidence, AnalysisError>,
 }
 
+struct RetainedByteEntropyEvidence {
+    parent: Evidence,
+    view: Evidence,
+}
+
 /// State retained across the requests handled by one MCP stdio session.
 #[derive(Default)]
 pub(crate) struct ToolSession {
+    byte_entropy_evidence: HashMap<EvidenceId, RetainedByteEntropyEvidence>,
     kuna_procedures: Option<KunaProcedureService>,
     kuna_strings: Option<KunaStringService>,
 }
 
 impl ToolSession {
+    fn ensure_byte_entropy_capacity(&self) -> Result<(), AnalysisError> {
+        if self.byte_entropy_evidence.len() >= MAX_RETAINED_BYTE_ENTROPY_PARENTS {
+            return Err(byte_entropy_capacity_error());
+        }
+        Ok(())
+    }
+
+    fn retain_byte_entropy(
+        &mut self,
+        retained: RetainedByteEntropySummary,
+    ) -> Result<Evidence, AnalysisError> {
+        let evidence_id = retained.parent.evidence_id;
+        if !self.byte_entropy_evidence.contains_key(&evidence_id)
+            && self.byte_entropy_evidence.len() >= MAX_RETAINED_BYTE_ENTROPY_PARENTS
+        {
+            return Err(byte_entropy_capacity_error());
+        }
+        let view = retained.view.clone();
+        self.byte_entropy_evidence.insert(
+            evidence_id,
+            RetainedByteEntropyEvidence {
+                parent: retained.parent,
+                view: retained.view,
+            },
+        );
+        Ok(view)
+    }
+
     fn kuna_procedure_service(&mut self) -> Result<&mut KunaProcedureService, AnalysisError> {
         if self.kuna_procedures.is_none() {
             let settings = kuna_settings_from_environment().map_err(kuna_configuration_error)?;
@@ -161,8 +205,20 @@ fn kuna_configuration_error(error: rea_config::ConfigurationError) -> AnalysisEr
 }
 
 const FILE_BYTES_DESCRIPTION: &str = "Maximum stable artifact bytes to read (default 64 MiB)";
+const MAX_RETAINED_BYTE_ENTROPY_PARENTS: usize = 8;
 
-const TOOLS: [Tool; 19] = [
+fn byte_entropy_capacity_error() -> AnalysisError {
+    AnalysisError::resource_constraint(
+        "inspect_byte_entropy",
+        ResourceKind::Capacity,
+        format!(
+            "The MCP session already retains {MAX_RETAINED_BYTE_ENTROPY_PARENTS} byte-entropy parent reports. Start a new session or request complete detail."
+        ),
+        None,
+    )
+}
+
+const TOOLS: [Tool; 20] = [
     Tool {
         name: "inspect_elf_notes",
         description: "Inspect one explicit local ELF32/ELF64 image's PT_NOTE program headers and SHT_NOTE sections without executing it or opening a disassembler. Returns note-table file ranges, owners, types, descriptor SHA-256 and hex previews, plus GNU build-id, ABI-tag and gold-version fields and Linux CORE process, mapping, signal, and auxv notes when those descriptors match. A missing table is observed absence of those declarations, not proof the image never carried notes in another container. Reads a stable regular file; malformed ELF headers, truncated notes and exhausted budgets return no partial success. Portable on supported Node hosts; no debug package or catalog is required.",
@@ -298,7 +354,7 @@ const TOOLS: [Tool; 19] = [
     },
     Tool {
         name: "inspect_byte_entropy",
-        description: "Inspect Shannon byte entropy for one explicit local file offline, without execution, extraction or external tools. Returns file-wide SHA-256 and entropy, fixed-block entropy for an optional offset/length window, and adjacent high (>=7.2) and low (<=1.0) runs with exact file offsets. Block size is a power of two from 256 to 65536 (default 4096). Output has one row per selected block, so use a shorter length or a larger block_size; the selected window is limited to 32,768 blocks. Entropy cannot distinguish compression from encryption. The entire file is read even for a window. Summary detail is not available yet.",
+        description: "Inspect Shannon byte entropy for one explicit local file offline, without execution, extraction or external tools. Complete detail returns file-wide SHA-256 and entropy, fixed-block entropy for an optional offset/length window, and adjacent high (>=7.2) and low (<=1.0) runs with exact file offsets. Summary detail returns the ten longest runs and retains the complete parent Evidence for same-session inspect_analysis_view calls. The session retains at most eight distinct byte-entropy parents. Block size is a power of two from 256 to 65536 (default 4096); the selected window is limited to 32,768 blocks. Entropy cannot distinguish compression from encryption. The entire file is read even for a window.",
         path_description: "Absolute filesystem path to the file",
         integers: &[
             (
@@ -331,6 +387,14 @@ const TOOLS: [Tool; 19] = [
         ],
         architecture: false,
         run: run_byte_entropy,
+    },
+    Tool {
+        name: "inspect_analysis_view",
+        description: "Project the summary view of byte-entropy Evidence retained by inspect_byte_entropy detail: summary during this MCP session. Only retained byte-entropy sources and the summary view are supported; other analysis-view source and selector families remain unavailable.",
+        path_description: "",
+        integers: &[],
+        architecture: false,
+        run: run_analysis_view,
     },
     Tool {
         name: "inspect_erlang_beam",
@@ -644,12 +708,234 @@ fn run_binary_hardening(
     BinaryHardeningService::new(BinaryHardeningProvider).inspect(arguments, signal)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ByteEntropyDetail {
+    Complete,
+    Summary,
+}
+
+fn byte_entropy_detail(arguments: Option<&Value>) -> Result<ByteEntropyDetail, AnalysisError> {
+    let Some(object) = arguments.and_then(Value::as_object) else {
+        return Ok(ByteEntropyDetail::Complete);
+    };
+    let Some(selection) = object.get("detail") else {
+        return Ok(ByteEntropyDetail::Complete);
+    };
+    match selection.as_str() {
+        Some("complete") => Ok(ByteEntropyDetail::Complete),
+        Some("summary") => Ok(ByteEntropyDetail::Summary),
+        Some(_) => Err(byte_entropy_detail_input_error(
+            InputIssueReason::InvalidValue,
+        )),
+        None => Err(byte_entropy_detail_input_error(
+            InputIssueReason::InvalidType,
+        )),
+    }
+}
+
+fn byte_entropy_detail_input_error(reason: InputIssueReason) -> AnalysisError {
+    AnalysisError::input(
+        "inspect_byte_entropy",
+        [InputIssue::new(["detail"], reason).with_expected(json!(["complete", "summary"]))],
+    )
+}
+
+fn byte_entropy_arguments(arguments: Option<&Value>) -> Option<Cow<'_, Value>> {
+    match arguments {
+        Some(Value::Object(object)) if object.contains_key("detail") => {
+            let mut filtered = Map::new();
+            for (name, value) in object {
+                if name != "detail" {
+                    filtered.insert(name.clone(), value.clone());
+                }
+            }
+            Some(Cow::Owned(Value::Object(filtered)))
+        }
+        Some(value) => Some(Cow::Borrowed(value)),
+        None => None,
+    }
+}
+
 fn run_byte_entropy(
     arguments: Option<&Value>,
     signal: &CancellationSignal,
-    _session: &mut ToolSession,
+    session: &mut ToolSession,
 ) -> Result<Evidence, AnalysisError> {
-    ByteEntropyService::new(ByteEntropyProvider).inspect(arguments, signal)
+    let detail_mode = byte_entropy_detail(arguments)?;
+    let analysis_arguments = byte_entropy_arguments(arguments);
+    match detail_mode {
+        ByteEntropyDetail::Complete => ByteEntropyService::new(ByteEntropyProvider)
+            .inspect(analysis_arguments.as_deref(), signal),
+        ByteEntropyDetail::Summary => {
+            session.ensure_byte_entropy_capacity()?;
+            let summary = ByteEntropyService::new(ByteEntropyProvider)
+                .inspect_summary(analysis_arguments.as_deref(), signal)?;
+            session.retain_byte_entropy(summary)
+        }
+    }
+}
+
+fn run_analysis_view(
+    arguments: Option<&Value>,
+    _signal: &CancellationSignal,
+    session: &mut ToolSession,
+) -> Result<Evidence, AnalysisError> {
+    let Some(Value::Object(object)) = arguments else {
+        return Err(view_input_error(
+            &["source"],
+            InputIssueReason::InvalidType,
+            None,
+        ));
+    };
+    if let Some(unexpected) = object
+        .keys()
+        .find(|name| !matches!(name.as_str(), "source" | "view"))
+    {
+        return Err(view_input_error(
+            &[unexpected.as_str()],
+            InputIssueReason::UnknownArgument,
+            None,
+        ));
+    }
+    let Some(source_value) = object.get("source") else {
+        return Err(view_input_error(
+            &["source"],
+            InputIssueReason::MissingArgument,
+            None,
+        ));
+    };
+    let Some(source) = source_value.as_object() else {
+        return Err(view_input_error(
+            &["source"],
+            InputIssueReason::InvalidType,
+            None,
+        ));
+    };
+    if let Some(unexpected) = source
+        .keys()
+        .find(|name| !matches!(name.as_str(), "kind" | "evidence_id"))
+    {
+        return Err(view_input_error(
+            &["source", unexpected.as_str()],
+            InputIssueReason::UnknownArgument,
+            None,
+        ));
+    }
+    let Some(source_kind_value) = source.get("kind") else {
+        return Err(view_input_error(
+            &["source", "kind"],
+            InputIssueReason::MissingArgument,
+            None,
+        ));
+    };
+    let Some(source_kind) = source_kind_value.as_str() else {
+        return Err(view_input_error(
+            &["source", "kind"],
+            InputIssueReason::InvalidType,
+            Some(json!("retained-evidence")),
+        ));
+    };
+    if source_kind != "retained-evidence" {
+        return Err(view_input_error(
+            &["source", "kind"],
+            InputIssueReason::InvalidValue,
+            Some(json!("retained-evidence")),
+        ));
+    }
+    let Some(evidence_id_value) = source.get("evidence_id") else {
+        return Err(view_input_error(
+            &["source", "evidence_id"],
+            InputIssueReason::MissingArgument,
+            None,
+        ));
+    };
+    let Some(evidence_id_text) = evidence_id_value.as_str() else {
+        return Err(view_input_error(
+            &["source", "evidence_id"],
+            InputIssueReason::InvalidType,
+            Some(json!("ev_<64 lowercase hex>")),
+        ));
+    };
+    let evidence_id = evidence_id_text.parse::<EvidenceId>().map_err(|_| {
+        view_input_error(
+            &["source", "evidence_id"],
+            InputIssueReason::InvalidFormat,
+            Some(json!("ev_<64 lowercase hex>")),
+        )
+    })?;
+    let Some(view_value) = object.get("view") else {
+        return Err(view_input_error(
+            &["view"],
+            InputIssueReason::MissingArgument,
+            None,
+        ));
+    };
+    let Some(view) = view_value.as_object() else {
+        return Err(view_input_error(
+            &["view"],
+            InputIssueReason::InvalidType,
+            None,
+        ));
+    };
+    if let Some(unexpected) = view.keys().find(|name| name.as_str() != "kind") {
+        return Err(view_input_error(
+            &["view", unexpected.as_str()],
+            InputIssueReason::UnknownArgument,
+            None,
+        ));
+    }
+    let Some(view_kind_value) = view.get("kind") else {
+        return Err(view_input_error(
+            &["view", "kind"],
+            InputIssueReason::MissingArgument,
+            None,
+        ));
+    };
+    let Some(view_kind) = view_kind_value.as_str() else {
+        return Err(view_input_error(
+            &["view", "kind"],
+            InputIssueReason::InvalidType,
+            Some(json!("summary")),
+        ));
+    };
+    if view_kind != "summary" {
+        return Err(view_input_error(
+            &["view", "kind"],
+            InputIssueReason::InvalidValue,
+            Some(json!("summary")),
+        ));
+    }
+
+    let Some(retained) = session.byte_entropy_evidence.get(&evidence_id) else {
+        return Err(AnalysisError::input(
+            "inspect_analysis_view",
+            [InputIssue::new(["source", "evidence_id"], InputIssueReason::InvalidValue)
+                .with_message("No byte-entropy parent Evidence with this identifier is retained in this MCP session.")],
+        ));
+    };
+    if retained.parent.evidence_id != evidence_id
+        || retained.parent.operation != "inspect_byte_entropy"
+        || retained.view.operation != "inspect_analysis_view"
+        || !retained.view.evidence_links.contains(&evidence_id)
+    {
+        return Err(AnalysisError::evidence_integrity(
+            "Retained byte-entropy view does not match its parent Evidence.",
+        ));
+    }
+    Ok(retained.view.clone())
+}
+
+fn view_input_error(
+    path: &[&str],
+    reason: InputIssueReason,
+    expected: Option<Value>,
+) -> AnalysisError {
+    let base_issue = InputIssue::new(path.iter().copied(), reason);
+    let issue = match expected {
+        Some(expected_value) => base_issue.with_expected(expected_value),
+        None => base_issue,
+    };
+    AnalysisError::input("inspect_analysis_view", [issue])
 }
 
 fn run_erlang_beam(
@@ -819,6 +1105,36 @@ fn tool_result(structured: Value, is_error: bool) -> Value {
 }
 
 fn input_schema(tool: &Tool) -> Value {
+    if tool.name == "inspect_analysis_view" {
+        return json!({
+            "type": "object",
+            "properties": {
+                "source": {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"type": "string", "enum": ["retained-evidence"]},
+                        "evidence_id": {
+                            "type": "string",
+                            "pattern": "^ev_[0-9a-f]{64}$",
+                            "description": "Byte-entropy parent Evidence ID retained in this MCP session",
+                        },
+                    },
+                    "required": ["kind", "evidence_id"],
+                    "additionalProperties": false,
+                },
+                "view": {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"type": "string", "enum": ["summary"]},
+                    },
+                    "required": ["kind"],
+                    "additionalProperties": false,
+                },
+            },
+            "required": ["source", "view"],
+            "additionalProperties": false,
+        });
+    }
     let mut properties = serde_json::Map::new();
     properties.insert(
         "path".into(),
@@ -839,6 +1155,17 @@ fn input_schema(tool: &Tool) -> Value {
                 "type": "string",
                 "enum": ["x86", "x86_64", "arm", "arm64"],
                 "description": "CPU family of the slice to read from a universal Mach-O; required for universal files and rejected for every other image",
+            }),
+        );
+    }
+    if tool.name == "inspect_byte_entropy" {
+        properties.insert(
+            "detail".into(),
+            json!({
+                "type": "string",
+                "enum": ["complete", "summary"],
+                "default": "complete",
+                "description": "Complete returns all Evidence inline; summary retains the complete parent in this session and returns its ten longest classified runs",
             }),
         );
     }

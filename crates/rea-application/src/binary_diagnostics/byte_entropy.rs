@@ -6,15 +6,19 @@
 
 use std::path::Path;
 
+use rea_domain::byte_entropy_view::{ByteEntropySummaryProjection, project_byte_entropy_summary};
 use rea_domain::cancellation::CancellationSignal;
 use rea_domain::error::{AnalysisError, InputIssue, InputIssueReason};
 use rea_domain::evidence::{
-    Evidence, EvidenceLocation, EvidenceObservation, EvidenceSubjectTarget, SubjectFormat,
+    Confidence, Evidence, EvidenceLocation, EvidenceObservation, EvidenceSubjectTarget,
+    SubjectFormat,
 };
-use rea_domain::native::byte_entropy::{ByteEntropy, InspectByteEntropyInput};
-use rea_domain::providers::ProviderIdentity;
+use rea_domain::native::byte_entropy::{
+    ByteEntropy, InspectByteEntropyInput, validate_byte_entropy_report,
+};
+use rea_domain::providers::{ANALYSIS_VIEW_PROVIDER, ProviderIdentity};
 use rea_native::byte_entropy::ByteEntropyProvider;
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 use crate::evidence::complete_provider_evidence;
 
@@ -51,6 +55,15 @@ impl ByteEntropyPort for ByteEntropyProvider {
     }
 }
 
+/// Complete parent Evidence and its compact, retained summary view.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RetainedByteEntropySummary {
+    /// Full byte-entropy Evidence retained for later same-session views.
+    pub parent: Evidence,
+    /// Summary Evidence linked to `parent`.
+    pub view: Evidence,
+}
+
 /// The `inspect_byte_entropy` workflow over one provider.
 #[derive(Debug, Clone, Default)]
 pub struct ByteEntropyService<P = ByteEntropyProvider> {
@@ -63,7 +76,7 @@ impl<P: ByteEntropyPort> ByteEntropyService<P> {
         Self { provider }
     }
 
-    /// Validate raw caller arguments, run the provider, and record Evidence.
+    /// Validate raw caller arguments, run the provider, and record complete Evidence.
     ///
     /// `raw` of `None` means the caller supplied no arguments.
     pub fn inspect(
@@ -71,6 +84,33 @@ impl<P: ByteEntropyPort> ByteEntropyService<P> {
         raw: Option<&Value>,
         signal: &CancellationSignal,
     ) -> Result<Evidence, AnalysisError> {
+        self.inspect_report(raw, signal)
+            .map(|(complete_evidence, _report)| complete_evidence)
+    }
+
+    /// Inspect once and return the complete parent plus its compact summary view.
+    ///
+    /// The caller must retain `parent` for later same-session views.
+    ///
+    /// # Errors
+    /// Returns an analysis error when input admission, provider inspection,
+    /// report validation, Evidence creation, or cancellation fails.
+    pub fn inspect_summary(
+        &self,
+        raw: Option<&Value>,
+        signal: &CancellationSignal,
+    ) -> Result<RetainedByteEntropySummary, AnalysisError> {
+        let (parent, report) = self.inspect_report(raw, signal)?;
+        let projection = project_byte_entropy_summary(&parent, &report)?;
+        let view = analysis_view_evidence(&parent, projection)?;
+        Ok(RetainedByteEntropySummary { parent, view })
+    }
+
+    fn inspect_report(
+        &self,
+        raw: Option<&Value>,
+        signal: &CancellationSignal,
+    ) -> Result<(Evidence, ByteEntropy), AnalysisError> {
         if signal.is_cancelled() {
             return Err(AnalysisError::cancelled(OPERATION));
         }
@@ -84,11 +124,12 @@ impl<P: ByteEntropyPort> ByteEntropyService<P> {
             ));
         }
         let report = self.provider.inspect(&input, signal)?;
-        if !valid_report(&report, &input) {
+        if !validate_byte_entropy_report(&report, &input) {
             return Err(AnalysisError::output(OPERATION, MALFORMED_OUTPUT));
         }
         let evidence = evidence(&report, &input, self.provider.identity())?;
-        complete_provider_evidence(evidence, signal)
+        let complete_evidence = complete_provider_evidence(evidence, signal)?;
+        Ok((complete_evidence, report))
     }
 }
 
@@ -117,29 +158,46 @@ fn evidence(
         .map_err(|error| AnalysisError::evidence_integrity(error.to_string()))
 }
 
-/// The report describes the admitted input: same path and block size, a
-/// window that resolves inside the file, and blocks that tile that window.
-fn valid_report(report: &ByteEntropy, input: &InspectByteEntropyInput) -> bool {
-    let window = report.window;
-    let Some(available) = report.artifact.bytes.checked_sub(input.offset) else {
-        return false;
+fn analysis_view_evidence(
+    parent: &Evidence,
+    projection: ByteEntropySummaryProjection,
+) -> Result<Evidence, AnalysisError> {
+    let Some(subject) = parent.subject.as_ref() else {
+        return Err(AnalysisError::evidence_integrity(
+            "A byte-entropy summary parent has no artifact subject.",
+        ));
     };
-    let window_end = window.offset.saturating_add(window.length);
-    let Ok(block_count) = u64::try_from(report.blocks.len()) else {
-        return false;
+    let target = EvidenceSubjectTarget {
+        path: subject.local_path.clone(),
+        sha256: subject.digest.sha256,
+        format: subject.format,
+        architecture: subject.architecture,
     };
-    let entropy_in_range = |value: f64| (0.0..=8.0).contains(&value);
-    report.artifact.path == input.path
-        && report.block_size == input.block_size
-        && window.offset == input.offset
-        && window.length == input.length.unwrap_or(available)
-        && window.length <= available
-        && entropy_in_range(report.file_entropy)
-        && block_count == window.length.div_ceil(input.block_size)
-        && report.blocks.iter().all(|block| {
-            block.length <= input.block_size
-                && block.offset >= window.offset
-                && block.offset.saturating_add(block.length) <= window_end
-                && entropy_in_range(block.entropy)
-        })
+    let parameters = Map::from_iter([
+        (
+            "parent_evidence_id".to_owned(),
+            json!(parent.evidence_id.to_string()),
+        ),
+        ("view".to_owned(), json!({"kind": "summary"})),
+    ]);
+    let mut observation =
+        EvidenceObservation::new("inspect_analysis_view", parameters, projection.result);
+    observation.predicate_type = Some("rea.analysis-view".to_owned());
+    observation.confidence = match parent.confidence {
+        Confidence::Inferred => Confidence::Inferred,
+        Confidence::Observed | Confidence::Derived => Confidence::Derived,
+    };
+    observation.authority = parent.authority;
+    observation.environment = parent.environment.clone();
+    observation.limitations = projection.limitations;
+    observation.locations = vec![EvidenceLocation::ArtifactPath {
+        path: subject.local_path.clone(),
+    }];
+    observation.evidence_links.push(parent.evidence_id);
+    Evidence::create(
+        Some(&target),
+        &ANALYSIS_VIEW_PROVIDER.to_evidence_provider(),
+        observation,
+    )
+    .map_err(|error| AnalysisError::evidence_integrity(error.to_string()))
 }

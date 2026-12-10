@@ -214,3 +214,60 @@ pub fn merge_runs(blocks: &[EntropyBlock], thresholds: EntropyThresholds) -> Vec
     }
     runs
 }
+
+/// Whether `report` is a complete observation of `input` with internally
+/// consistent blocks, thresholds, and classified runs.
+#[must_use]
+pub fn validate_byte_entropy_report(report: &ByteEntropy, input: &InspectByteEntropyInput) -> bool {
+    if input.path.is_empty()
+        || input.offset > MAX_SAFE_INTEGER
+        || input.length.is_some_and(|length| length > MAX_SAFE_INTEGER)
+        || !(MIN_BYTE_ENTROPY_BLOCK_SIZE..=MAX_BYTE_ENTROPY_BLOCK_SIZE).contains(&input.block_size)
+        || !input.block_size.is_power_of_two()
+    {
+        return false;
+    }
+    let Some(available) = report.artifact.bytes.checked_sub(input.offset) else {
+        return false;
+    };
+    let Some(window_end) = report.window.offset.checked_add(report.window.length) else {
+        return false;
+    };
+    let Ok(block_count) = u64::try_from(report.blocks.len()) else {
+        return false;
+    };
+    let entropy_in_range = |value: f64| (0.0..=8.0).contains(&value);
+    if report.artifact.bytes > MAX_SAFE_INTEGER
+        || report.artifact.path != input.path
+        || report.block_size != input.block_size
+        || report.thresholds.high != HIGH_ENTROPY_THRESHOLD
+        || report.thresholds.low != LOW_ENTROPY_THRESHOLD
+        || report.window.offset != input.offset
+        || report.window.length != input.length.unwrap_or(available)
+        || report.window.length > available
+        || !entropy_in_range(report.file_entropy)
+        || block_count != report.window.length.div_ceil(input.block_size)
+    {
+        return false;
+    }
+
+    let mut expected_offset = report.window.offset;
+    for block in &report.blocks {
+        let Some(remaining) = window_end.checked_sub(expected_offset) else {
+            return false;
+        };
+        let expected_length = remaining.min(input.block_size);
+        if block.offset != expected_offset
+            || block.length != expected_length
+            || !entropy_in_range(block.entropy)
+        {
+            return false;
+        }
+        let Some(next_offset) = expected_offset.checked_add(block.length) else {
+            return false;
+        };
+        expected_offset = next_offset;
+    }
+
+    expected_offset == window_end && report.runs == merge_runs(&report.blocks, report.thresholds)
+}

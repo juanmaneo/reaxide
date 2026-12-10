@@ -62,6 +62,13 @@ pub const BYTE_ENTROPY_PROVIDER: ProviderIdentity = ProviderIdentity {
     version: "1",
 };
 
+/// Deterministic projections of retained analysis Evidence.
+pub const ANALYSIS_VIEW_PROVIDER: ProviderIdentity = ProviderIdentity {
+    id: "rea-analysis-view",
+    name: "REA analysis view projection",
+    version: "1",
+};
+
 /// Portable, execution-free Erlang BEAM IFF decoding. Module names are
 /// observed facts, not part of this identity.
 pub const ERLANG_BEAM_PROVIDER: ProviderIdentity = ProviderIdentity {

@@ -14,9 +14,9 @@ use rea_domain::digest::Sha256Digest;
 use rea_domain::error::{AnalysisError, AnalysisErrorKind};
 use rea_domain::native::byte_entropy::{
     ByteEntropy, ByteEntropyArtifact, ByteRange, EntropyBlock, EntropyThresholds,
-    HIGH_ENTROPY_THRESHOLD, InspectByteEntropyInput, LOW_ENTROPY_THRESHOLD,
+    HIGH_ENTROPY_THRESHOLD, InspectByteEntropyInput, LOW_ENTROPY_THRESHOLD, merge_runs,
 };
-use rea_domain::providers::{BYTE_ENTROPY_PROVIDER, ProviderIdentity};
+use rea_domain::providers::{ANALYSIS_VIEW_PROVIDER, BYTE_ENTROPY_PROVIDER, ProviderIdentity};
 use serde_json::{Value, json};
 
 const PATH: &str = "/artifacts/sample.bin";
@@ -43,6 +43,22 @@ impl ByteEntropyPort for &FakeProvider {
 
 /// A 512-byte file whose two 256-byte blocks tile the whole window.
 fn report() -> ByteEntropy {
+    let thresholds = EntropyThresholds {
+        high: HIGH_ENTROPY_THRESHOLD,
+        low: LOW_ENTROPY_THRESHOLD,
+    };
+    let blocks = vec![
+        EntropyBlock {
+            offset: 0,
+            length: 256,
+            entropy: 0.0,
+        },
+        EntropyBlock {
+            offset: 256,
+            length: 256,
+            entropy: 0.0,
+        },
+    ];
     ByteEntropy {
         artifact: ByteEntropyArtifact {
             path: PATH.to_owned(),
@@ -55,23 +71,9 @@ fn report() -> ByteEntropy {
             length: 512,
         },
         file_entropy: 0.0,
-        thresholds: EntropyThresholds {
-            high: HIGH_ENTROPY_THRESHOLD,
-            low: LOW_ENTROPY_THRESHOLD,
-        },
-        blocks: vec![
-            EntropyBlock {
-                offset: 0,
-                length: 256,
-                entropy: 0.0,
-            },
-            EntropyBlock {
-                offset: 256,
-                length: 256,
-                entropy: 0.0,
-            },
-        ],
-        runs: Vec::new(),
+        thresholds,
+        runs: merge_runs(&blocks, thresholds),
+        blocks,
         limitations: vec!["Fixture limitation.".to_owned()],
     }
 }
@@ -104,8 +106,53 @@ fn records_a_report_for_the_admitted_input_as_evidence() {
 }
 
 #[test]
+fn summary_returns_a_linked_view_and_preserves_complete_parent_evidence() {
+    let provider = FakeProvider {
+        report: report(),
+        calls: Cell::new(0),
+    };
+
+    let summary = ByteEntropyService::new(&provider)
+        .inspect_summary(
+            Some(&json!({"path": PATH, "block_size": 256})),
+            &CancellationSignal::new(),
+        )
+        .expect("a valid report should produce complete parent and summary Evidence");
+
+    assert_eq!(provider.calls.get(), 1, "the provider should run only once");
+    assert_eq!(summary.parent.operation, "inspect_byte_entropy");
+    assert_eq!(summary.view.operation, "inspect_analysis_view");
+    assert_eq!(summary.view.provider.id, ANALYSIS_VIEW_PROVIDER.id);
+    assert_eq!(
+        summary.view.normalized_result["parent_evidence_id"],
+        summary.parent.evidence_id.to_string()
+    );
+    assert_eq!(
+        summary.view.evidence_links.as_slice(),
+        &[summary.parent.evidence_id],
+        "the summary Evidence should link its complete parent"
+    );
+    assert_eq!(
+        summary.parent.normalized_result["blocks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "the complete block series should remain in parent Evidence"
+    );
+    summary
+        .parent
+        .verify()
+        .expect("the retained parent Evidence should verify");
+    summary
+        .view
+        .verify()
+        .expect("the summary Evidence should verify");
+}
+
+#[test]
 fn refuses_provider_output_that_does_not_describe_the_admitted_input() {
-    let mutations: [(&str, Mutation); 5] = [
+    let mutations: [(&str, Mutation); 6] = [
         ("another path", |report| {
             report.artifact.path = "/artifacts/other.bin".to_owned();
         }),
@@ -116,6 +163,9 @@ fn refuses_provider_output_that_does_not_describe_the_admitted_input() {
         }),
         ("an entropy outside 0..=8", |report| {
             report.file_entropy = 9.0
+        }),
+        ("runs that disagree with blocks", |report| {
+            report.runs.clear()
         }),
     ];
     for (label, mutate) in mutations {

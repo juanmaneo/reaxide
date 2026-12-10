@@ -7,6 +7,7 @@
 //!
 //! Upstream reference: `upstream:src/domain/`.
 
+pub mod byte_entropy_view;
 pub mod cancellation;
 pub mod digest;
 pub mod erlang;

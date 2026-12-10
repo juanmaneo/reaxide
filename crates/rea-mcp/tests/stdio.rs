@@ -203,6 +203,7 @@ fn tools_list_advertises_all_tools_with_derived_annotations() {
             "inspect_kernel_module",
             "inspect_binary_hardening",
             "inspect_byte_entropy",
+            "inspect_analysis_view",
             "inspect_erlang_beam",
             "inspect_pe_imports",
             "inspect_pe_load_config",
@@ -230,23 +231,23 @@ fn tools_list_advertises_all_tools_with_derived_annotations() {
             })
         );
         let schema = &tool["inputSchema"];
-        let required = if matches!(
-            tool["name"].as_str(),
-            Some("search_strings" | "search_procedures")
-        ) {
-            json!(["path", "pattern"])
-        } else {
-            json!(["path"])
+        let required = match tool["name"].as_str() {
+            Some("inspect_analysis_view") => json!(["source", "view"]),
+            Some("search_strings" | "search_procedures") => json!(["path", "pattern"]),
+            _ => json!(["path"]),
         };
         assert_eq!(schema["type"], "object");
         assert_eq!(schema["required"], required);
         assert_eq!(schema["additionalProperties"], false);
-        assert_eq!(schema["properties"]["path"]["minLength"], 1);
-        assert_eq!(schema["properties"]["path"]["pattern"], "^[^\\x00]*$");
+        if tool["name"] != "inspect_analysis_view" {
+            assert_eq!(schema["properties"]["path"]["minLength"], 1);
+            assert_eq!(schema["properties"]["path"]["pattern"], "^[^\\x00]*$");
+        }
         if !matches!(
             tool["name"].as_str(),
             Some(
-                "inspect_apple_ips"
+                "inspect_analysis_view"
+                    | "inspect_apple_ips"
                     | "inspect_go_binary"
                     | "inspect_rust_binary"
                     | "inspect_byte_entropy"
@@ -265,6 +266,32 @@ fn tools_list_advertises_all_tools_with_derived_annotations() {
             );
         }
     }
+    let entropy = tools
+        .iter()
+        .find(|tool| tool["name"] == "inspect_byte_entropy")
+        .expect("inspect_byte_entropy should be advertised");
+    assert_eq!(
+        entropy["inputSchema"]["properties"]["detail"],
+        json!({
+            "type": "string",
+            "enum": ["complete", "summary"],
+            "default": "complete",
+            "description": "Complete returns all Evidence inline; summary retains the complete parent in this session and returns its ten longest classified runs",
+        })
+    );
+    let view_tool = tools
+        .iter()
+        .find(|tool| tool["name"] == "inspect_analysis_view")
+        .expect("inspect_analysis_view should be advertised");
+    assert_eq!(
+        view_tool["inputSchema"]["properties"]["source"]["properties"]["kind"]["enum"],
+        json!(["retained-evidence"])
+    );
+    assert_eq!(
+        view_tool["inputSchema"]["properties"]["view"]["properties"]["kind"]["enum"],
+        json!(["summary"])
+    );
+
     let list_strings = tools
         .iter()
         .find(|tool| tool["name"] == "list_strings")
@@ -305,164 +332,127 @@ fn tools_list_advertises_all_tools_with_derived_annotations() {
         search_procedures["inputSchema"]["properties"]["case_sensitive"]["default"],
         false
     );
-    assert_eq!(tools[0]["title"], "Inspect Elf Notes");
+    let find_tool = |name: &str| {
+        tools
+            .iter()
+            .find(|candidate| candidate["name"] == name)
+            .expect("the selected tool should be advertised")
+    };
+    let elf_notes = find_tool("inspect_elf_notes");
+    assert_eq!(elf_notes["title"], "Inspect Elf Notes");
     assert_eq!(
-        tools[0]["inputSchema"]["properties"]["max_entries"]["maximum"],
+        elf_notes["inputSchema"]["properties"]["max_entries"]["maximum"],
         256
     );
-    assert_eq!(tools[1]["title"], "Inspect Apple Ips");
+
+    let apple_ips = find_tool("inspect_apple_ips");
+    assert_eq!(apple_ips["title"], "Inspect Apple Ips");
     assert_eq!(
-        tools[1]["inputSchema"]["properties"]["max_file_bytes"]["minimum"],
+        apple_ips["inputSchema"]["properties"]["max_file_bytes"]["minimum"],
         2
     );
-    assert_eq!(tools[8]["title"], "Inspect Pe Resources");
-    assert_eq!(tools[9]["title"], "Inspect Pe Certificates");
     assert_eq!(
-        tools[9]["inputSchema"]["properties"]["max_entries"]["maximum"],
-        64
-    );
-    assert_eq!(
-        tools[9]["inputSchema"]["properties"]["max_entries"]["default"],
-        8
-    );
-    assert_eq!(tools[10]["title"], "Inspect Native Exports");
-    assert_eq!(
-        tools[10]["inputSchema"]["properties"]["max_file_bytes"]["minimum"],
-        64
-    );
-    assert_eq!(
-        tools[10]["inputSchema"]["properties"]["max_file_bytes"]["maximum"],
-        536_870_912
-    );
-    assert_eq!(
-        tools[10]["inputSchema"]["properties"]["max_file_bytes"]["default"],
-        268_435_456
-    );
-    assert_eq!(
-        tools[10]["inputSchema"]["properties"]
-            .as_object()
-            .expect("schema properties should be an object")
-            .len(),
-        2
-    );
-    assert_eq!(tools[11]["title"], "Inspect Electron Fuses");
-    assert_eq!(tools[12]["title"], "Inspect Go Binary");
-    assert_eq!(tools[13]["title"], "Inspect Rust Binary");
-    assert_eq!(
-        tools[13]["inputSchema"]["properties"]["architecture"]["enum"],
-        json!(["x86", "x86_64", "arm", "arm64"])
-    );
-    assert!(tools[13]["inputSchema"]["properties"]["detail"].is_null());
-    assert!(tools[13]["inputSchema"]["properties"]["view"].is_null());
-    assert_eq!(tools[14]["title"], "Inspect Devicetree");
-    assert_eq!(
-        tools[14]["inputSchema"]["properties"]["max_file_bytes"]["minimum"],
-        40
-    );
-    assert_eq!(
-        tools[14]["inputSchema"]["properties"]["max_file_bytes"]["default"],
-        4_194_304
-    );
-    assert_eq!(
-        tools[14]["inputSchema"]["properties"]["max_nodes"]["maximum"],
-        65_536
-    );
-    assert_eq!(
-        tools[14]["inputSchema"]["properties"]["max_properties"]["default"],
-        32_768
-    );
-    assert_eq!(
-        tools[14]["inputSchema"]["properties"]["max_depth"]["maximum"],
-        256
-    );
-    assert!(tools[14]["inputSchema"]["properties"]["detail"].is_null());
-    assert_eq!(
-        tools[1]["inputSchema"]["properties"]["max_threads"]["default"],
+        apple_ips["inputSchema"]["properties"]["max_threads"]["default"],
         256
     );
     assert_eq!(
-        tools[1]["inputSchema"]["properties"]["max_integer_text_bytes"]["default"],
+        apple_ips["inputSchema"]["properties"]["max_integer_text_bytes"]["default"],
         8_388_608
     );
-    assert_eq!(tools[2]["title"], "Inspect Kernel Module");
+
+    let kernel_module = find_tool("inspect_kernel_module");
+    assert_eq!(kernel_module["title"], "Inspect Kernel Module");
     assert_eq!(
-        tools[2]["inputSchema"]["properties"]["max_entries"]["maximum"],
+        kernel_module["inputSchema"]["properties"]["max_entries"]["maximum"],
         65_536
     );
-    assert_eq!(tools[3]["title"], "Inspect Binary Hardening");
+
+    let hardening = find_tool("inspect_binary_hardening");
+    assert_eq!(hardening["title"], "Inspect Binary Hardening");
     assert_eq!(
-        tools[3]["inputSchema"]["properties"]["max_file_bytes"]["maximum"],
+        hardening["inputSchema"]["properties"]["max_file_bytes"]["maximum"],
         536_870_912
     );
     assert!(
-        tools[3]["inputSchema"]["properties"]
+        hardening["inputSchema"]["properties"]
             .get("max_entries")
             .is_none()
     );
-    assert_eq!(tools[4]["title"], "Inspect Byte Entropy");
-    assert_eq!(tools[5]["title"], "Inspect Erlang Beam");
-    assert_eq!(tools[6]["title"], "Inspect Pe Imports");
+
+    assert_eq!(entropy["title"], "Inspect Byte Entropy");
+    assert_eq!(view_tool["title"], "Inspect Analysis View");
+
+    let erlang_beam = find_tool("inspect_erlang_beam");
+    assert_eq!(erlang_beam["title"], "Inspect Erlang Beam");
+
+    let pe_imports = find_tool("inspect_pe_imports");
+    assert_eq!(pe_imports["title"], "Inspect Pe Imports");
     assert_eq!(
-        tools[6]["inputSchema"]["properties"]["max_file_bytes"]["minimum"],
+        pe_imports["inputSchema"]["properties"]["max_file_bytes"]["minimum"],
         64
     );
     assert_eq!(
-        tools[6]["inputSchema"]["properties"]["max_file_bytes"]["maximum"],
+        pe_imports["inputSchema"]["properties"]["max_file_bytes"]["maximum"],
         536_870_912
     );
     assert_eq!(
-        tools[6]["inputSchema"]["properties"]["max_dlls"]["default"],
+        pe_imports["inputSchema"]["properties"]["max_dlls"]["default"],
         256
     );
     assert_eq!(
-        tools[6]["inputSchema"]["properties"]["max_dlls"]["maximum"],
+        pe_imports["inputSchema"]["properties"]["max_dlls"]["maximum"],
         4096
     );
     assert_eq!(
-        tools[6]["inputSchema"]["properties"]["max_functions"]["default"],
+        pe_imports["inputSchema"]["properties"]["max_functions"]["default"],
         8192
     );
     assert_eq!(
-        tools[6]["inputSchema"]["properties"]["max_functions"]["maximum"],
+        pe_imports["inputSchema"]["properties"]["max_functions"]["maximum"],
         262_144
     );
     assert!(
-        tools[6]["inputSchema"]["properties"]
+        pe_imports["inputSchema"]["properties"]
             .get("detail")
             .is_none()
     );
-    assert_eq!(tools[7]["title"], "Inspect Pe Load Config");
+
+    let pe_load_config = find_tool("inspect_pe_load_config");
+    assert_eq!(pe_load_config["title"], "Inspect Pe Load Config");
     assert_eq!(
-        tools[7]["inputSchema"]["properties"]["max_file_bytes"]["minimum"],
+        pe_load_config["inputSchema"]["properties"]["max_file_bytes"]["minimum"],
         64
     );
     assert_eq!(
-        tools[7]["inputSchema"]["properties"]["max_file_bytes"]["maximum"],
+        pe_load_config["inputSchema"]["properties"]["max_file_bytes"]["maximum"],
         536_870_912
     );
     assert_eq!(
-        tools[7]["inputSchema"]["properties"]["max_file_bytes"]["default"],
+        pe_load_config["inputSchema"]["properties"]["max_file_bytes"]["default"],
         67_108_864
     );
     assert_eq!(
-        tools[7]["inputSchema"]["properties"]["max_callbacks"]["minimum"],
+        pe_load_config["inputSchema"]["properties"]["max_callbacks"]["minimum"],
         1
     );
     assert_eq!(
-        tools[7]["inputSchema"]["properties"]["max_callbacks"]["default"],
+        pe_load_config["inputSchema"]["properties"]["max_callbacks"]["default"],
         64
     );
     assert_eq!(
-        tools[7]["inputSchema"]["properties"]["max_callbacks"]["maximum"],
+        pe_load_config["inputSchema"]["properties"]["max_callbacks"]["maximum"],
         4096
     );
     assert!(
-        tools[7]["inputSchema"]["properties"]
+        pe_load_config["inputSchema"]["properties"]
             .get("detail")
             .is_none()
     );
+
+    let pe_resources = find_tool("inspect_pe_resources");
+    assert_eq!(pe_resources["title"], "Inspect Pe Resources");
     assert_eq!(
-        tools[8]["inputSchema"],
+        pe_resources["inputSchema"],
         json!({
             "type": "object",
             "properties": {
@@ -491,15 +481,87 @@ fn tools_list_advertises_all_tools_with_derived_annotations() {
             "additionalProperties": false
         })
     );
+
+    let pe_certificates = find_tool("inspect_pe_certificates");
+    assert_eq!(pe_certificates["title"], "Inspect Pe Certificates");
     assert_eq!(
-        tools[12]["inputSchema"]["properties"]["architecture"]["enum"],
-        json!(["x86", "x86_64", "arm", "arm64"])
+        pe_certificates["inputSchema"]["properties"]["max_entries"]["maximum"],
+        64
     );
+    assert_eq!(
+        pe_certificates["inputSchema"]["properties"]["max_entries"]["default"],
+        8
+    );
+
+    let native_exports = find_tool("inspect_native_exports");
+    assert_eq!(native_exports["title"], "Inspect Native Exports");
+    assert_eq!(
+        native_exports["inputSchema"]["properties"]["max_file_bytes"]["minimum"],
+        64
+    );
+    assert_eq!(
+        native_exports["inputSchema"]["properties"]["max_file_bytes"]["maximum"],
+        536_870_912
+    );
+    assert_eq!(
+        native_exports["inputSchema"]["properties"]["max_file_bytes"]["default"],
+        268_435_456
+    );
+    assert_eq!(
+        native_exports["inputSchema"]["properties"]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let electron_fuses = find_tool("inspect_electron_fuses");
+    assert_eq!(electron_fuses["title"], "Inspect Electron Fuses");
     assert!(
-        tools[12]["inputSchema"]["properties"]
+        electron_fuses["inputSchema"]["properties"]
             .get("max_file_bytes")
             .is_none()
     );
+
+    let go_binary = find_tool("inspect_go_binary");
+    assert_eq!(go_binary["title"], "Inspect Go Binary");
+    assert_eq!(
+        go_binary["inputSchema"]["properties"]["architecture"]["enum"],
+        json!(["x86", "x86_64", "arm", "arm64"])
+    );
+
+    let rust_binary = find_tool("inspect_rust_binary");
+    assert_eq!(rust_binary["title"], "Inspect Rust Binary");
+    assert_eq!(
+        rust_binary["inputSchema"]["properties"]["architecture"]["enum"],
+        json!(["x86", "x86_64", "arm", "arm64"])
+    );
+    assert!(rust_binary["inputSchema"]["properties"]["detail"].is_null());
+    assert!(rust_binary["inputSchema"]["properties"]["view"].is_null());
+
+    let devicetree = find_tool("inspect_devicetree");
+    assert_eq!(devicetree["title"], "Inspect Devicetree");
+    assert_eq!(
+        devicetree["inputSchema"]["properties"]["max_file_bytes"]["minimum"],
+        40
+    );
+    assert_eq!(
+        devicetree["inputSchema"]["properties"]["max_file_bytes"]["default"],
+        4_194_304
+    );
+    assert_eq!(
+        devicetree["inputSchema"]["properties"]["max_nodes"]["maximum"],
+        65_536
+    );
+    assert_eq!(
+        devicetree["inputSchema"]["properties"]["max_properties"]["default"],
+        32_768
+    );
+    assert_eq!(
+        devicetree["inputSchema"]["properties"]["max_depth"]["maximum"],
+        256
+    );
+    assert!(devicetree["inputSchema"]["properties"]["detail"].is_null());
 }
 
 #[test]
@@ -815,13 +877,241 @@ fn tools_call_profiles_byte_entropy_and_returns_artifact_bound_evidence() {
 }
 
 #[test]
-fn tools_call_refuses_summary_detail_until_retention_is_ported() {
-    let (_dir, path) = write_fixture("program");
-    let entropy = exchange_one(call(
-        12,
+fn tools_call_returns_entropy_summary_and_reuses_its_retained_parent() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("entropy");
+    std::fs::write(&path, vec![0_u8; 65_536]).unwrap();
+    let path_text = path.to_str().unwrap();
+    let selected_input = json!({
+        "path": path_text,
+        "block_size": 256,
+        "offset": 7,
+        "length": 32_769,
+    });
+    let complete_response = exchange_one(call(11, "inspect_byte_entropy", selected_input));
+    let complete_result = result_of(&complete_response);
+    assert!(
+        complete_result.get("isError").is_none(),
+        "{complete_result}"
+    );
+    let complete_evidence: Evidence =
+        serde_json::from_value(complete_result["structuredContent"].clone()).unwrap();
+    let parent_id = complete_evidence.evidence_id.to_string();
+    let unknown_id = format!("ev_{}", "0".repeat(64));
+    let responses = exchange(&[
+        call(
+            12,
+            "inspect_byte_entropy",
+            json!({
+                "path": path_text,
+                "block_size": 256,
+                "offset": 7,
+                "length": 32_769,
+                "detail": "summary",
+            }),
+        ),
+        call(
+            13,
+            "inspect_analysis_view",
+            json!({
+                "source": {"kind": "retained-evidence", "evidence_id": parent_id},
+                "view": {"kind": "summary"},
+            }),
+        ),
+        call(
+            14,
+            "inspect_analysis_view",
+            json!({
+                "source": {"kind": "retained-evidence", "evidence_id": parent_id},
+                "view": {"kind": "page"},
+            }),
+        ),
+        call(
+            15,
+            "inspect_analysis_view",
+            json!({
+                "source": {"kind": "retained-evidence", "evidence_id": unknown_id},
+                "view": {"kind": "summary"},
+            }),
+        ),
+    ]);
+
+    let summary_result = result_of(&responses[0]);
+    assert!(summary_result.get("isError").is_none(), "{summary_result}");
+    let summary_evidence: Evidence =
+        serde_json::from_value(summary_result["structuredContent"].clone()).unwrap();
+    assert_eq!(summary_evidence.operation, "inspect_analysis_view");
+    assert_eq!(
+        summary_evidence.normalized_result["parent_evidence_id"],
+        complete_evidence.evidence_id.to_string()
+    );
+    assert_eq!(
+        summary_evidence.normalized_result["summary"]["file_entropy"],
+        0.0
+    );
+    assert_eq!(
+        summary_evidence.normalized_result["summary"]["block_count"],
+        129
+    );
+    assert_eq!(
+        summary_evidence.normalized_result["summary"]["run_count"],
+        1
+    );
+    assert_eq!(
+        summary_evidence.normalized_result["summary"]["top_runs"],
+        json!([{"offset": 7, "length": 32_769, "classification": "low"}])
+    );
+    assert!(
+        summary_result["content"][0]["text"].as_str().unwrap().len()
+            < complete_result["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .len(),
+        "summary detail should be smaller than the complete report"
+    );
+
+    let retained_result = result_of(&responses[1]);
+    assert!(
+        retained_result.get("isError").is_none(),
+        "{retained_result}"
+    );
+    let retained_evidence: Evidence =
+        serde_json::from_value(retained_result["structuredContent"].clone()).unwrap();
+    assert_eq!(
+        retained_evidence.normalized_result, summary_evidence.normalized_result,
+        "the retained parent should reproduce the same summary view"
+    );
+    assert_eq!(retained_evidence.evidence_id, summary_evidence.evidence_id);
+
+    for response in [&responses[2], &responses[3]] {
+        let result = result_of(response);
+        assert_eq!(result["isError"], true, "{result}");
+        assert_eq!(
+            result["structuredContent"]["error"]["code"],
+            "invalid_request"
+        );
+    }
+    assert_eq!(
+        result_of(&responses[2])["structuredContent"]["error"]["details"]["issues"][0]["path"],
+        json!(["view", "kind"])
+    );
+    assert_eq!(
+        result_of(&responses[3])["structuredContent"]["error"]["details"]["issues"][0]["path"],
+        json!(["source", "evidence_id"])
+    );
+}
+
+#[test]
+fn tools_call_rejects_invalid_byte_entropy_detail_before_opening_the_target() {
+    let directory = tempfile::tempdir().unwrap();
+    let missing_path = directory.path().join("does-not-exist");
+    let missing_path_text = missing_path.to_str().unwrap();
+    let responses = exchange(&[
+        call(
+            1,
+            "inspect_byte_entropy",
+            json!({"path": missing_path_text, "detail": "brief"}),
+        ),
+        call(
+            2,
+            "inspect_byte_entropy",
+            json!({"path": missing_path_text, "detail": 1}),
+        ),
+    ]);
+
+    assert_eq!(
+        responses.len(),
+        2,
+        "both invalid detail calls should respond"
+    );
+    for (response, expected_reason) in responses.iter().zip(["invalid_value", "invalid_type"]) {
+        let result = result_of(response);
+        assert_eq!(result["isError"], true, "invalid detail should fail");
+        let issue = &result["structuredContent"]["error"]["details"]["issues"][0];
+        assert_eq!(issue["path"], json!(["detail"]));
+        assert_eq!(issue["reason"], expected_reason);
+        assert_eq!(issue["expected"], json!(["complete", "summary"]));
+    }
+}
+
+#[test]
+fn tools_call_bounds_retained_byte_entropy_parents_before_inspection() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut requests = Vec::new();
+    for index in 0..8_u64 {
+        let path = directory.path().join(format!("entropy-{index}"));
+        std::fs::write(&path, [0_u8]).unwrap();
+        requests.push(call(
+            index + 1,
+            "inspect_byte_entropy",
+            json!({"path": path.to_str().unwrap(), "detail": "summary"}),
+        ));
+    }
+
+    let missing_path = directory.path().join("ninth-parent-does-not-exist");
+    requests.push(call(
+        9,
         "inspect_byte_entropy",
-        json!({"path": path.to_str().unwrap(), "detail": "summary"}),
+        json!({"path": missing_path.to_str().unwrap(), "detail": "summary"}),
     ));
+    let complete_path = directory.path().join("complete-after-cap");
+    std::fs::write(&complete_path, [1_u8]).unwrap();
+    requests.push(call(
+        10,
+        "inspect_byte_entropy",
+        json!({"path": complete_path.to_str().unwrap(), "detail": "complete"}),
+    ));
+
+    let responses = exchange(&requests);
+
+    assert_eq!(
+        responses.len(),
+        10,
+        "every request should receive a response"
+    );
+    for response in responses.iter().take(8) {
+        let result = result_of(response);
+        assert!(
+            result.get("isError").is_none(),
+            "summary should fit: {result}"
+        );
+        assert_eq!(
+            result["structuredContent"]["operation"],
+            "inspect_analysis_view"
+        );
+    }
+    let refused_result = result_of(&responses[8]);
+    assert_eq!(
+        refused_result["isError"], true,
+        "the ninth parent should fail"
+    );
+    assert_eq!(
+        refused_result["structuredContent"]["error"]["code"],
+        "resource_constraint"
+    );
+    assert_eq!(
+        refused_result["structuredContent"]["error"]["details"]["resource"],
+        "capacity"
+    );
+    assert_eq!(
+        refused_result["structuredContent"]["error"]["details"]["operation"],
+        "inspect_byte_entropy"
+    );
+
+    let complete_result = result_of(&responses[9]);
+    assert!(
+        complete_result.get("isError").is_none(),
+        "complete detail should remain available at the retention limit"
+    );
+    assert_eq!(
+        complete_result["structuredContent"]["operation"],
+        "inspect_byte_entropy"
+    );
+}
+
+#[test]
+fn tools_call_refuses_summary_detail_for_workflows_without_retention() {
+    let (_dir, path) = write_fixture("program");
     let beam = exchange_one(call(
         13,
         "inspect_erlang_beam",
@@ -844,7 +1134,6 @@ fn tools_call_refuses_summary_detail_until_retention_is_ported() {
     ));
 
     for (response, operation) in [
-        (&entropy, "inspect_byte_entropy"),
         (&beam, "inspect_erlang_beam"),
         (&pe_imports, "inspect_pe_imports"),
         (&pe_load_config, "inspect_pe_load_config"),

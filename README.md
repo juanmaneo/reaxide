@@ -37,7 +37,7 @@ Implemented local workflows (compatibility with REA is still incomplete):
 | PE resources | `rea inspect-pe-resources PATH` | `inspect_pe_resources` | Bounded resource tree, payload ranges and hashes, and icon-group candidates |
 | PE Authenticode certificates | `rea inspect-pe-certificates PATH` | `inspect_pe_certificates` | `WIN_CERTIFICATE` ranges, structural PKCS#7/X.509 identities; signatures and chains are not verified |
 | Binary hardening | `rea inspect-binary-hardening PATH` | `inspect_binary_hardening` | ELF, PE, thin/universal Mach-O observations; protection claims remain evidence-limited |
-| Byte entropy | `rea inspect-byte-entropy PATH` | `inspect_byte_entropy` | File and selected-window Shannon entropy; summary views are not exposed |
+| Byte entropy | `rea inspect-byte-entropy PATH` | `inspect_byte_entropy`, `inspect_analysis_view` | File and selected-window Shannon entropy; MCP summary returns the ten longest classified runs and retains the complete parent for same-session reprojection (up to eight parents) |
 | Erlang BEAM | `rea inspect-erlang-beam PATH` | `inspect_erlang_beam` | Bounded IFF chunks and decoded tables; summary and retained views are not exposed |
 | Go metadata | `rea inspect-go-binary PATH` | `inspect_go_binary` | Embedded compiler, module and build settings; summary and pages are not exposed |
 | Rust metadata | `rea inspect-rust-binary PATH` | `inspect_rust_binary` | Embedded cargo-auditable package metadata and dependency relationships |
@@ -46,12 +46,12 @@ Implemented local workflows (compatibility with REA is still incomplete):
 | Kuna procedures | `rea search PATH PATTERN --kind procedures` | `list_procedures`, `search_procedures` | Bounded `kuna functions --json` inventory; search matches primary names and aliases |
 | Electron fuses | `rea inspect-electron-fuses PATH` | `inspect_electron_fuses` | Packaged fuse wires and per-slice facts; no target execution or mutation |
 
-The CLI currently exposes 17 non-MCP commands; the stdio server exposes 19
+The CLI currently exposes 17 non-MCP commands; the stdio server exposes 20
 MCP tools. Both share the implemented inspection workflows. Evidence, stable
 identity-checked reads, bounded input admission, Kuna process supervision, and
 typed error projection are shared foundations. REA's full command catalog,
-provider registry, general retained-analysis views, and side-effectful workflows
-are not yet implemented.
+provider registry, general retained-analysis views beyond the byte-entropy
+summary, and side-effectful workflows are not yet implemented.
 
 ## Quick start
 
@@ -116,9 +116,11 @@ inventories are also MCP tools, while function decompile remains CLI-only.
 Static readers do not execute the target. Kuna commands run the caller-supplied
 local executable against a private staged input, leaving the original artifact
 untouched. MCP caches each Kuna inventory for one stdio session while the
-selected path and stable input digest remain unchanged. General retained-view
-paging and side-effectful execution, injection and mutation workflows are not
-yet implemented; target execution remains gated on verified containment.
+selected path and stable input digest remain unchanged. Byte entropy supports a
+same-session summary view over retained parent Evidence; its retention is capped
+at eight parents per session. Other retained-view paging and side-effectful
+execution, injection and mutation workflows are not yet implemented; target
+execution remains gated on verified containment.
 
 ## Design
 
