@@ -3,27 +3,27 @@
 
 # reaxide: Reverse Engineer Anything, in Rust
 
-### A Rust port of [REA](https://github.com/morluto/rea): one local tool for reverse engineering across binaries, applications, and runtime behavior, shared by your terminal and your agent.
+### An independent Rust rewrite of [REA](https://github.com/morluto/rea): one local tool for reverse engineering across binaries, applications, and runtime behavior, shared by your terminal and your agent.
 
 **See a feature you like. Understand how it works, down to the binary level.**
 
-`reaxide` reimplements REA's CLI and MCP workflows in Rust. It keeps upstream's
-externally observable contracts — commands, flags, tool names, JSON Schemas,
-error contracts, and Evidence shapes — while replacing the Node.js runtime
-entirely. Analysis runs locally; results carry the evidence and limitations
-behind each conclusion.
+`reaxide` is a complete rewrite of REA's implementation in Rust—not a fork or
+source mirror. It reimplements selected REA CLI and MCP workflows, targeting
+observable compatibility for commands, flags, tool names, JSON Schemas, error
+contracts, and Evidence shapes. Analysis runs locally; results carry the
+relevant evidence and limitations behind each conclusion.
 
 > [!IMPORTANT]
-> This port is in progress. Only part of upstream's capability set is ported
-> today; see [status](#status). The behavioral reference is
-> [morluto/rea](https://github.com/morluto/rea), mirrored read-only in this
-> repository's `upstream` branch.
+> This is an independent rewrite, not a fork or source mirror. Only part of
+> REA's functionality is implemented today, and compatibility remains in
+> progress; see [status](#status). The original project's public behavior and
+> documentation are references, not source mirrored in this repository.
 
 [Status](#status) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Design](#design) · [Development](#development) · [Documentation](#documentation)
 
 ## Status
 
-Implemented local workflows (upstream parity is still incomplete):
+Implemented local workflows (compatibility with REA is still incomplete):
 
 | Capability | CLI | MCP | Current result and boundary |
 | ---------- | --- | --- | --------------------------- |
@@ -41,7 +41,7 @@ Implemented local workflows (upstream parity is still incomplete):
 | Erlang BEAM | `rea inspect-erlang-beam PATH` | `inspect_erlang_beam` | Bounded IFF chunks and decoded tables; summary and retained views are not exposed |
 | Go metadata | `rea inspect-go-binary PATH` | `inspect_go_binary` | Embedded compiler, module and build settings; summary and pages are not exposed |
 | Rust metadata | `rea inspect-rust-binary PATH` | `inspect_rust_binary` | Embedded cargo-auditable package metadata and dependency relationships |
-| Kuna function decompile | `rea decompile PATH ADDRESS` | — | One Kuna pseudocode result bound to the input; numeric-address selector only, without upstream project-export context |
+| Kuna function decompile | `rea decompile PATH ADDRESS` | — | One Kuna pseudocode result bound to the input; numeric-address selector only, without project-export context |
 | Kuna strings | `rea search PATH PATTERN --kind strings` | `list_strings`, `search_strings` | Bounded inventory, exact-address selection and literal/regex search |
 | Kuna procedures | `rea search PATH PATTERN --kind procedures` | `list_procedures`, `search_procedures` | Bounded `kuna functions --json` inventory; search matches primary names and aliases |
 | Electron fuses | `rea inspect-electron-fuses PATH` | `inspect_electron_fuses` | Packaged fuse wires and per-slice facts; no target execution or mutation |
@@ -49,9 +49,9 @@ Implemented local workflows (upstream parity is still incomplete):
 The CLI currently exposes 17 non-MCP commands; the stdio server exposes 19
 MCP tools. Both share the implemented inspection workflows. Evidence, stable
 identity-checked reads, bounded input admission, Kuna process supervision, and
-typed error projection are shared foundations. The upstream command catalog,
+typed error projection are shared foundations. REA's full command catalog,
 provider registry, general retained-analysis views, and side-effectful workflows
-are not fully ported.
+are not yet implemented.
 
 ## Quick start
 
@@ -68,7 +68,8 @@ Inspect the notes of an ELF binary:
 ./target/release/rea inspect-elf-notes /absolute/path/to/binary --json
 ```
 
-Decompile one function with [Kuna](https://kuna.noelo.org/), the primary deep-analysis backend, through an executable you provide locally:
+Decompile one function with [Kuna](https://kuna.noelo.org/), the primary deep-analysis backend,
+using an executable you provide locally:
 
 ```bash
 REA_KUNA_COMMAND=/absolute/path/to/kuna \
@@ -76,7 +77,7 @@ REA_KUNA_COMMAND=/absolute/path/to/kuna \
 ```
 
 The currently implemented `auto` route selects Kuna; it does not yet implement
-upstream's multi-provider availability/ambiguity selection. `--provider`
+REA's multi-provider availability/ambiguity selection. `--provider`
 overrides `REA_ANALYSIS_PROVIDER`, and unsupported provider IDs fail closed.
 `REA_KUNA_TIMEOUT_MS` sets the per-function deadline (default 120000 ms).
 `REA_KUNA_PROJECT_TIMEOUT_MS` sets project-wide scans such as `strings` and
@@ -117,15 +118,14 @@ local executable against a private staged input, leaving the original artifact
 untouched. MCP caches each Kuna inventory for one stdio session while the
 selected path and stable input digest remain unchanged. General retained-view
 paging and side-effectful execution, injection and mutation workflows are not
-ported yet; target execution remains gated on verified containment.
+yet implemented; target execution remains gated on verified containment.
 
 ## Design
 
-- **Rust first.** The shipped runtime has no Node.js dependency or helper
-  process. Node.js exists only in the isolated development image to run frozen
-  upstream tests as a behavioral oracle; it is never used by `reaxide`. Code
-  that must run inside a foreign host (Ghidra and JADX scripts, debugger
-  plugins) stays in that host's language and stays minimal.
+- **Rust rewrite.** The shipped runtime has no Node.js dependency or helper
+  process. This is an independent Rust implementation, not a fork or source
+  mirror. Code that must run inside a foreign host (Ghidra and JADX scripts,
+  debugger plugins) stays in that host's language and stays minimal.
 - **Local only.** Analysis runs on your machine. Caller-selected inputs and
   evidence are preserved; transport credentials are redacted.
 - **Evidence over answers.** Observations, derivations, inferences, and
@@ -141,7 +141,7 @@ ported yet; target execution remains gated on verified containment.
 - **Containment.** Target execution will run in a container built from a
   Containerfile kept in this repository: network off by default, least
   privilege, the target mounted read-only, root allowed inside the container
-  but never on the host. No execution capability is ported yet.
+  but never on the host. No execution capability is implemented yet.
 
 ## Development
 
@@ -166,10 +166,10 @@ adapters, shared application workflows, then the CLI and MCP adapters. See
 [docs/architecture.mermaid](docs/architecture.mermaid) for the current
 composition.
 
-Contributions follow [AGENTS.md](AGENTS.md): port by capability with its tests,
-preserve upstream's external contracts, use Conventional Commit subjects, and
-run `cargo xtask ci` before declaring a change done. AI-assisted contributions
-are welcome; a human reviews and owns the final diff.
+Contributions follow [AGENTS.md](AGENTS.md): reimplement capabilities with
+tests, preserve documented compatibility targets, use Conventional Commit
+subjects, and run `cargo xtask ci` before declaring a change done. AI-assisted
+contributions are welcome; a human reviews and owns the final diff.
 
 ## Documentation
 
@@ -177,10 +177,9 @@ are welcome; a human reviews and owns the final diff.
 | -------- | -------- |
 | [AGENTS.md](AGENTS.md) | Repository rules for agents and contributors |
 | [docs/architecture.mermaid](docs/architecture.mermaid) | The crate composition diagram |
-| [docs/development-container.md](docs/development-container.md) | Rootless Podman environment for Rust development and running the frozen upstream oracle |
-| [upstream REA docs](https://github.com/morluto/rea/tree/main/docs) | The behavioral reference for each capability |
+| [docs/development-container.md](docs/development-container.md) | Rootless Podman environment for Rust development and compatibility work |
+| [Original REA documentation](https://github.com/morluto/rea/tree/main/docs) | A public behavior and design reference |
 
 ## License
 
-MIT, like upstream REA. See [LICENSE](LICENSE), which keeps the upstream
-copyright notice alongside this port's.
+MIT. See [LICENSE](LICENSE) for the license terms and notices.
