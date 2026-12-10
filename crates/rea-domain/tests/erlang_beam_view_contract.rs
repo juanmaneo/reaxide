@@ -2,9 +2,13 @@
 // Fixture construction and negative assertions intentionally panic on a broken contract.
 #![allow(clippy::expect_used)]
 
+use std::io::Write;
+use std::process::{Command, Stdio};
+
 use rea_domain::digest::Sha256Digest;
 use rea_domain::erlang_beam_view::{ErlangBeamView, project_erlang_beam_view};
 use rea_domain::evidence::{Evidence, EvidenceObservation, EvidenceSubjectTarget, SubjectFormat};
+use rea_domain::json::MAX_SAFE_INTEGER as MAX_SAFE;
 use rea_domain::providers::ERLANG_BEAM_PROVIDER;
 use serde_json::{Value, json};
 
@@ -97,6 +101,53 @@ fn pages_filter_before_offset_and_preserve_source_indices() {
     );
 }
 #[test]
+fn oracle_parity_filters_before_paging_and_keeps_source_indices() {
+    let evidence = parent(report());
+    let result = project(
+        &evidence,
+        json!({"kind":"beam","collection":"exports","names":["same"],"indices":[1,0,1],"offset":1,"limit":1,"fields":["function","label"]}),
+    );
+    assert_eq!(
+        result["page"]["items"],
+        json!([{"function":"same","label":5,"source_index":1}]),
+        "the oracle filters in source order before offset and deduplicates requested indices"
+    );
+    assert_eq!(
+        result["coverage"],
+        json!({"status":"page","examined":1,"total":2,"next_offset":null,"exhausted":true}),
+        "coverage counts all matching rows before paging"
+    );
+}
+
+#[test]
+fn oracle_parity_handles_unavailable_tables_and_empty_field_projection() {
+    let evidence = parent(report());
+    let unavailable = project(
+        &evidence,
+        json!({"kind":"beam","collection":"lambdas","offset":4,"limit":2}),
+    );
+    assert_eq!(
+        unavailable["page"]["items"],
+        json!([]),
+        "an undecoded nullable table projects as zero rows"
+    );
+    assert_eq!(
+        unavailable["coverage"],
+        json!({"status":"empty","examined":0,"total":0,"next_offset":null,"exhausted":true}),
+        "an unavailable table page has empty, exhausted coverage"
+    );
+    let empty_fields = project(
+        &evidence,
+        json!({"kind":"beam","collection":"imports","fields":[]}),
+    );
+    assert_eq!(
+        empty_fields["page"]["items"],
+        json!([{"source_index":0},{"source_index":1}]),
+        "an explicit empty field list preserves only source indices"
+    );
+}
+
+#[test]
 fn malformed_retained_reports_are_rejected() {
     let mut missing = report();
     missing
@@ -171,6 +222,96 @@ fn subject_digest_must_match_the_report_artifact() {
     assert!(
         project_erlang_beam_view(&evidence, &view).is_err(),
         "a subject digest that differs from the report artifact must be refused"
+    );
+}
+
+#[test]
+#[ignore = "requires Node TypeScript stripping and local upstream Git objects"]
+fn local_upstream_projector_matches_complete_results() {
+    // The upstream projector and helpers run unchanged; schema admission and
+    // Evidence verification are outside this projector-only comparison.
+    let script = r#"
+const fs = require('node:fs');
+const {execFileSync} = require('node:child_process');
+const {stripTypeScriptTypes} = require('node:module');
+const fixtures = JSON.parse(fs.readFileSync(0, 'utf8'));
+const read = path => execFileSync('git', ['--no-pager', 'show', '1cc979c1046947f41be817803e73846ff5c244ab:' + path], {encoding: 'utf8'});
+const strip = source => stripTypeScriptTypes(source.replaceAll('export const ', 'const '), {mode:'strip'});
+const view = read('src/domain/analysisView/erlangBeamView.ts');
+const coverage = read('src/domain/analysisView/analysisViewCoverage.ts');
+const selection = read('src/domain/analysisView/selectViewRows.ts');
+const ordering = read('src/domain/unicodeCodePointOrder.ts');
+const prelude = `
+const ok = value => ({ok:true,value});
+const err = error => ({ok:false,error});
+const analysisViewInputError = issues => ({issues});
+const ownedView = (view, ...kinds) => kinds.includes(view.kind) ? view : undefined;
+const readReport = parent => ok(parent.normalizedResult);
+`;
+const source = prelude + strip(ordering) + '\nconst uniqueSorted = values => [...new Set(values)].sort(compareUnicodeCodePoints);\n' + strip(coverage.slice(coverage.indexOf('export const completeWithinViewCoverage'))) + strip(selection) + strip(view.slice(view.indexOf('/** Select already parsed rows')));
+const run = new Function('fixtures', source + `
+return fixtures.map(({parent, view}) => {
+  const result = projectErlangBeamView(parent, view);
+  if (!result.ok) throw new Error(JSON.stringify(result.error));
+  return result.value;
+});`);
+process.stdout.write(JSON.stringify(run(fixtures)));
+"#;
+    let mut populated = report();
+    populated["lambdas"] = json!([{"function_index":1,"function":"same","arity":2,"label":8,"index":42,"free_vars":3,"old_unique":9}]);
+    populated["limitations"] = json!(["z", "\u{10000}", "\u{e000}", "x".repeat(10_000)]);
+    let mut empty = report();
+    empty["atoms"] = json!([]);
+    empty["exports"] = Value::Null;
+    let views = [
+        json!({"kind":"summary"}),
+        json!({"kind":"beam","collection":"atoms"}),
+        json!({"kind":"beam","collection":"exports","names":["same"],"indices":[1,0,1],"offset":1,"limit":1,"fields":["function","label"]}),
+        json!({"kind":"beam","collection":"imports","names":["same"],"modules":["m"],"fields":[]}),
+        json!({"kind":"beam","collection":"lambdas","names":["same"]}),
+        json!({"kind":"beam","collection":"chunks","names":["Atom"],"fields":["name","payload"]}),
+        json!({"kind":"beam","collection":"exports","names":[]}),
+        json!({"kind":"beam","collection":"atoms","offset":MAX_SAFE,"limit":MAX_SAFE}),
+    ];
+    let mut fixtures = Vec::new();
+    let mut expected = Vec::new();
+    for report_value in [report(), populated, empty] {
+        let evidence = parent(report_value);
+        for raw_view in &views {
+            let view = ErlangBeamView::parse(raw_view).expect("oracle view should be admitted");
+            expected.push(
+                project_erlang_beam_view(&evidence, &view)
+                    .expect("oracle fixture should project")
+                    .result,
+            );
+            fixtures.push(json!({"parent":{"evidenceId":evidence.evidence_id.to_string(),"normalizedResult":evidence.normalized_result,"limitations":evidence.limitations},"view":view.normalized()}));
+        }
+    }
+    let mut child = Command::new("node")
+        .args(["--disable-warning=ExperimentalWarning", "-e", script])
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("Node should start the local upstream oracle");
+    child
+        .stdin
+        .take()
+        .expect("oracle stdin")
+        .write_all(&serde_json::to_vec(&fixtures).expect("fixtures should serialize"))
+        .expect("oracle input should be delivered");
+    let output = child.wait_with_output().expect("oracle should terminate");
+    assert!(
+        output.status.success(),
+        "oracle failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let actual: Value = serde_json::from_slice(&output.stdout).expect("oracle should return JSON");
+    assert_eq!(
+        actual,
+        json!(expected),
+        "all 24 complete upstream projections should match"
     );
 }
 
