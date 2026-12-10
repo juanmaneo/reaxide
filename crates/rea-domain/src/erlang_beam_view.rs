@@ -324,10 +324,11 @@ pub fn project_erlang_beam_view(
             });
         }
         Selector::Table(table) => {
-            let rows = retained[table.collection]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_default();
+            // A null table was not decoded; upstream selects over it as zero rows.
+            let rows: &[Value] = match retained[table.collection].as_array() {
+                Some(rows) => rows,
+                None => &[],
+            };
             let (items, total) = table.select(rows);
             result["kind"] = json!("beam");
             result["beam"] = summary;
